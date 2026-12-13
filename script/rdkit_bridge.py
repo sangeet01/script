@@ -194,8 +194,13 @@ def from_rdkit(rd_mol) -> CoreMolecule:
     try:
         from rdkit.Chem import rdCIPLabeler
         rdCIPLabeler.AssignCIPLabels(mol)
-    except Exception:
-        pass
+    except Exception as e:
+        import warnings
+        warnings.warn(
+            f"rdCIPLabeler.AssignCIPLabels failed: {type(e).__name__}: {e}. "
+            "Falling back to native CIP priorities.",
+            stacklevel=2,
+        )
     Chem.SetDoubleBondNeighborDirections(mol)
 
     # 2. Generate 3D coordinates for geometry-based stereochemistry
@@ -215,8 +220,13 @@ def from_rdkit(rd_mol) -> CoreMolecule:
             # If 3D fails, use 2D
             if mol.GetNumConformers() == 0:
                 AllChem.Compute2DCoords(mol)
-        except Exception:
-            pass
+        except Exception as e:
+            import warnings
+            warnings.warn(
+                f"RDKit coordinate generation failed: {type(e).__name__}: {e}. "
+                "Geometry-based stereo perception may be degraded.",
+                stacklevel=2,
+            )
 
     # Add atoms
     for i, atom in enumerate(mol.GetAtoms()):

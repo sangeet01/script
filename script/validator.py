@@ -108,6 +108,14 @@ class SCRIPTValidator:
             'A', 'R', 'N', 'D', 'C', 'E', 'Q', 'G', 'H', 'I',
             'L', 'K', 'M', 'F', 'P', 'S', 'T', 'W', 'Y', 'V'
         }
+        try:
+            from .peptide import NUCLEOBASE_SCRIPT
+            valid_nucleobases = {
+                code for code in NUCLEOBASE_SCRIPT if len(code) == 1
+            }
+        except ImportError:
+            valid_nucleobases = set()
+        valid_single_codes = valid_amino_acids | valid_nucleobases
         for m in re.finditer(r'\{([^}]*)\}', script_string):
             start = m.start()
             # Skip spline control-point blocks (preceded by '~')
@@ -115,10 +123,10 @@ class SCRIPTValidator:
                 continue
             inner = m.group(1)
             for part in inner.split('.'):
-                # Single-character codes must be valid amino acids;
-                # multi-character codes (PTM codes, nucleotide codes) are
+                # Single-character codes must be amino acids or nucleobases;
+                # multi-character codes (PTM and modification codes) are
                 # passed to the full parser for validation.
-                if len(part) == 1 and part not in valid_amino_acids:
+                if len(part) == 1 and part not in valid_single_codes:
                     return False
         return True
 

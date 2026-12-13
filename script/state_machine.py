@@ -363,7 +363,8 @@ class GenerativeStateMachine:
         if self.stack:
             self.current_atom_idx = self.stack.pop()
 
-    def add_ring(self, identifier: Any, bond_order: int = -1):
+    def add_ring(self, identifier: Any, bond_order: int = -1,
+                 _from_smiles_compat: bool = False):
         """Close a ring using back-counting (int) or named register (str).
 
         Supports two notations:
@@ -377,6 +378,7 @@ class GenerativeStateMachine:
         - If the register exists → close the ring (second call)
         - If the register doesn't exist AND the string is a digit ≥ 3 →
           treat as V1 back-count (close ring of that size immediately)
+          and warn that the syntax is ambiguous.
         - If the register doesn't exist AND digit < 3 → store the register
           (first call of a SMILES pair)
         """
@@ -397,11 +399,18 @@ class GenerativeStateMachine:
                 # Check if this could be a V1 back-count (digit ≥ 3)
                 try:
                     ring_size = int(identifier)
-                    if ring_size >= 3:
+                    if ring_size >= 3 and not _from_smiles_compat:
                         # V1 back-count: close ring of this size immediately
+                        import warnings
+                        warnings.warn(
+                            f"Bare ring digit {identifier!r} is interpreted as "
+                            f"a V1 back-count of {ring_size}; use &{ring_size} "
+                            "for explicit SCRIPT ring closures.",
+                            stacklevel=2,
+                        )
                         target_idx = self.current_atom_idx - (ring_size - 1)
                     else:
-                        # Digit 1 or 2: SMILES register — store for later
+                        # SMILES-compatible digit or a small ring register.
                         self.registers[identifier] = self.current_atom_idx
                         return
                 except ValueError:

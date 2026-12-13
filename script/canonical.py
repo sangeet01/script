@@ -52,12 +52,14 @@ class SCRIPTCanonicalizer:
 
         Accepts either a CoreMolecule (preferred) or an RDKit Mol (legacy).
         RDKit Mol inputs are converted via rdkit_bridge.from_rdkit first.
+
+        Unsupported inputs raise TypeError with a clear message.
         """
-        # CoreMolecule path — fast path, no conversion needed
+        # CoreMolecule path — fast path, no conversion needed.
         if hasattr(mol, 'atoms') and hasattr(mol, 'bonds') and hasattr(mol, 'adj'):
             return self.canonicalize_core(mol)
-        # RDKit Mol path — convert to CoreMolecule first
-        # Detect RDKit Mol by duck-typing (avoid hard rdkit import dependency)
+        # RDKit Mol path — convert to CoreMolecule first, without making
+        # RDKit a hard dependency.
         if hasattr(mol, 'GetNumAtoms') and hasattr(mol, 'GetAtoms'):
             try:
                 from .rdkit_bridge import from_rdkit
@@ -65,11 +67,16 @@ class SCRIPTCanonicalizer:
                 if core is None:
                     return None
                 return self.canonicalize_core(core)
-            except ImportError:
-                pass
-        # Last resort — try canonicalize_core (will raise AttributeError
-        # if mol doesn't have .atoms, which is the original behavior)
-        return self.canonicalize_core(mol)
+            except ImportError as e:
+                raise TypeError(
+                    "canonicalize_mol() received an RDKit Mol but RDKit is "
+                    "not installed. Install with: pip install rdkit"
+                ) from e
+        raise TypeError(
+            f"canonicalize_mol() expected a CoreMolecule or an RDKit Mol, "
+            f"got {type(mol).__name__}. Use canonicalize_core() for "
+            "CoreMolecule inputs."
+        )
 
     def canonicalize_mols(self, mol_or_list) -> Optional[str]:
         """Canonicalize a CoreMolecule *or* a list of CoreMolecule fragments.
@@ -129,7 +136,8 @@ class SCRIPTCanonicalizer:
         else:
             fragment_strings = []
             for component in components:
-                s = self._canonicalize_component(mol, component)
+                sub = self._extract_component(mol, component)
+                s = self._canonicalize_component(sub, list(range(len(sub.atoms))))
                 if s:
                     fragment_strings.append(s)
             fragment_strings = [s.rstrip('.') for s in fragment_strings]
@@ -247,6 +255,52 @@ class SCRIPTCanonicalizer:
 
         body_with_suffix = body + suffix if suffix else body
         return prefix + body_with_suffix if prefix else body_with_suffix
+
+    def _extract_component(self, mol: CoreMolecule, atom_indices: List[int]) -> CoreMolecule:
+        """Create a component-local molecule with remapped atom and bond indices."""
+        import copy
+        from .mol import CoreMolecule as _CoreMolecule, CoreBond
+
+        ordered_indices = sorted(atom_indices)
+        idx_map = {old: new for new, old in enumerate(ordered_indices)}
+        sub = _CoreMolecule()
+        for old in ordered_indices:
+            atom = copy.copy(mol.atoms[old])
+            atom._initial_nbrs = [
+                idx_map.get(nbr, nbr) if isinstance(nbr, int) and nbr >= 0 else nbr
+                for nbr in getattr(atom, '_initial_nbrs', [])
+            ]
+            sub.add_atom(atom)
+        for bond in mol.bonds:
+            if bond.begin_atom_idx in idx_map and bond.end_atom_idx in idx_map:
+                new_bond = CoreBond(
+                    idx_map[bond.begin_atom_idx],
+                    idx_map[bond.end_atom_idx],
+                    bond.bond_type,
+                    bond_dir=bond.bond_dir,
+                    hapticity=bond.hapticity,
+                    bond_class=bond.bond_class,
+                    translation=getattr(bond, 'translation', (0, 0, 0)),
+                    control_points=getattr(bond, 'control_points', None),
+                )
+                new_bond.is_rc = getattr(bond, 'is_rc', False)
+                sub.add_bond_obj(new_bond)
+                if getattr(bond, 'translation', (0, 0, 0)) != (0, 0, 0):
+                    sub.is_periodic = True
+        sub.chiral_centers = {
+            idx_map[idx]: value for idx, value in getattr(mol, 'chiral_centers', {}).items()
+            if idx in idx_map
+        }
+        for attr in ('_chiral_ref_nbrs',):
+            refs = getattr(mol, attr, {})
+            setattr(sub, attr, {
+                idx_map[idx]: [
+                    idx_map.get(nbr, nbr) if isinstance(nbr, int) and nbr >= 0 else nbr
+                    for nbr in order
+                ]
+                for idx, order in refs.items() if idx in idx_map
+            })
+        return sub
 
     def _find_components(self, mol: CoreMolecule) -> List[List[int]]:
         """Find all connected components via BFS.

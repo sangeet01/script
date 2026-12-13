@@ -335,15 +335,15 @@ NUCLEOTIDE_MODIFICATIONS = {
     "diU":  ("U", "dihydrouridine"),
 }
 
-# Nucleotide base registry
-# Maps single/prefix codes to (full_name, is_dna, rdkit_smiles)
+# Nucleobase registry. Names remain backward-compatible; SMILES represent
+# the bare base, not a nucleoside with a sugar-phosphate backbone.
 NUCLEOTIDE_BASES = {
     "A": ("adenine",   False, "n1cnc2ncnc(N)c12"),
     "G": ("guanine",   False, "n1cnc2c(=O)[nH]c(N)nc2n1"),
     "C": ("cytosine",  False, "n1ccc(N)nc1=O"),
     "T": ("thymine",   True,  "n1cc(C)c(=O)[nH]c1=O"),
     "U": ("uracil",    False, "n1ccc(=O)[nH]c1=O"),
-    "I": ("inosine",   False, "n1cnc2c(=O)[nH]cnc12"),
+    "I": ("hypoxanthine", False, "n1cnc2c(=O)[nH]cnc12"),
     "dA": ("deoxyadenosine", True,  "n1cnc2ncnc(N)c12"),
     "dG": ("deoxyguanosine", True,  "n1cnc2c(=O)[nH]c(N)nc2n1"),
     "dC": ("deoxycytidine",  True,  "n1ccc(N)nc1=O"),

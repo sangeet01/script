@@ -1,8 +1,4 @@
-"""
-SCRIPT Biopolymer Handler - RDKit-Free Implementation
-Handles peptide {A.G.S} and nucleic acid {dA.dG.dC.dT} macro notation.
-Translates monomer codes into CoreMolecule atoms via native SCRIPT parsing.
-"""
+"""SCRIPT Biopolymer Handler — RDKit-free monomer expansion."""
 
 from typing import Dict, List, Optional, Tuple, Any
 from lark import Tree, Token
@@ -80,11 +76,8 @@ PTM_SCRIPT: Dict[str, str] = {
     'Gla': 'N[C@@H](CCC(=O)O)C(=O)O',
 }
 
-# Nucleotide base SCRIPT V2 notation.
-# All nucleotide bases have been converted from SMILES (c1... aromatic
-# notation) to native SCRIPT V2 (`:` aromatic bonds, `&N:` ring closures).
-# This ensures {dA}, {rG}, {m5C} etc. parse correctly without SMILES.
-NUCLEOTIDE_SCRIPT: Dict[str, str] = {
+# Nucleobase templates encode bare bases, not sugar-phosphate nucleotides.
+NUCLEOBASE_SCRIPT: Dict[str, str] = {
     'A':  'N:C:N:C(:[C]:[C]&6::[NH]:C:N&5:)N',
     'G':  '[C]:N:C:[NH]:[C]&5::N:C(N):[NH]:[C]=O',
     'C':  'N:[C](=O):[NH]:C:C:C&7:N',
@@ -100,6 +93,7 @@ NUCLEOTIDE_SCRIPT: Dict[str, str] = {
     'rC': 'N:[C](=O):[NH]:C:C:C&7:N',
     'rU': '[NH]:[C]:[O]:C:C:[NH]:[C]&7:=O',
 }
+NUCLEOTIDE_SCRIPT = NUCLEOBASE_SCRIPT
 
 # Nucleotide modification SCRIPT V2 notation.
 # All epigenetic modification codes converted from SMILES to V2.
@@ -127,43 +121,125 @@ NUC_MOD_SCRIPT: Dict[str, str] = {
 # etc., causing {A} to expand as adenine (which also used unparseable SMILES
 # aromatic notation). Now AMINO_ACID_SCRIPT is merged last so it wins.
 ALL_MONOMERS: Dict[str, str] = {
-    **NUCLEOTIDE_SCRIPT,
+    **NUCLEOBASE_SCRIPT,
     **NUC_MOD_SCRIPT,
     **PTM_SCRIPT,
     **AMINO_ACID_SCRIPT,  # takes precedence for ambiguous codes (A, G, C, ...)
 }
 
+# LALR table construction is expensive; SCRIPTParser is reusable across parses.
+_shared_parser = None
+
+
+def _get_shared_parser():
+    global _shared_parser
+    if _shared_parser is None:
+        from .parser import SCRIPTParser
+        _shared_parser = SCRIPTParser()
+    return _shared_parser
+
 
 class PeptideHandler:
     """
     Handle biopolymer macro notation: {A.G.S} peptides and {dA.dG.dC.dT} nucleic acids.
-    RDKit-free: uses native SCRIPTParser to expand monomer SCRIPT strings.
+    RDKit-free: expands monomers through SCRIPTParser and forms peptide bonds.
     """
 
     def __init__(self, state=None):
         self.state = state
         self.monomers = ALL_MONOMERS
-        # Lazy-import parser to avoid circular dependency
-        from .parser import SCRIPTParser
-        self._parser = SCRIPTParser()
+        self._parser = _get_shared_parser()
+        self.errors: List[str] = []
+        self.warnings: List[str] = []
 
     # Public interface
 
     def handle(self, tree: Tree) -> None:
         """
         Walk a peptide_chain parse tree and populate self.state with atoms/bonds.
-        Each monomer is expanded by parsing its native SCRIPT string and merging
-        the resulting CoreMolecule into the state machine.
+        Peptide residues are joined by C(=O)-N bonds with loss of the
+        previous carboxyl hydroxyl and one hydrogen from the next backbone N.
         """
         if self.state is None:
             return
 
+        self.errors = []
+        self.warnings = []
         monomers = self._collect_monomers(tree)
+        previous_carbonyl = None
+        previous_was_peptide = False
+
         for code in monomers:
             script_str = self.monomers.get(code)
-            if script_str:
-                self._add_monomer_script(script_str)
-            # Unknown codes are silently skipped (forward-compatible)
+            if not script_str:
+                self.errors.append(f"Unknown monomer code: {code!r}")
+                previous_carbonyl = None
+                previous_was_peptide = False
+                continue
+
+            start = len(self.state.mol.atoms)
+            if not self._add_monomer_script(script_str):
+                self.errors.append(f"Failed to expand monomer {code!r}")
+                previous_carbonyl = None
+                previous_was_peptide = False
+                continue
+            end = len(self.state.mol.atoms)
+            is_peptide = code in AMINO_ACID_SCRIPT or code in PTM_SCRIPT
+
+            if is_peptide and previous_was_peptide and previous_carbonyl is not None:
+                n_idx = self._find_backbone_n(start, end)
+                oh_idx = self._find_carboxyl_oh(previous_carbonyl)
+                if n_idx is None:
+                    self.warnings.append(
+                        f"Backbone N not found for residue {code!r}; peptide bond skipped"
+                    )
+                else:
+                    if oh_idx is not None:
+                        self._remove_atom(oh_idx)
+                        if oh_idx < start:
+                            start -= 1
+                            end -= 1
+                        if oh_idx < n_idx:
+                            n_idx -= 1
+                    else:
+                        self.warnings.append(
+                            "Previous residue has no carboxyl -OH; "
+                            "forming peptide bond without water elimination"
+                        )
+
+                    n_atom = self.state.mol.atoms[n_idx]
+                    if n_atom.implicit_hs and n_atom.implicit_hs > 0:
+                        n_atom.implicit_hs -= 1
+                    elif n_atom.atomic_num == 7:
+                        self.warnings.append(
+                            f"Backbone N in residue {code!r} has no implicit H to eliminate"
+                        )
+
+                    if 0 <= previous_carbonyl < len(self.state.mol.atoms):
+                        from .mol import CoreBond
+                        self.state.mol.add_bond_obj(
+                            CoreBond(previous_carbonyl, n_idx, 1)
+                        )
+                        self.state.mol.atoms[previous_carbonyl]._initial_nbrs.append(n_idx)
+                        self.state.mol.atoms[n_idx]._initial_nbrs.append(previous_carbonyl)
+                        self.state.valence_used[previous_carbonyl] = (
+                            self.state.valence_used.get(previous_carbonyl, 0.0) + 1.0
+                        )
+                        self.state.valence_used[n_idx] = (
+                            self.state.valence_used.get(n_idx, 0.0) + 1.0
+                        )
+
+            if is_peptide:
+                previous_carbonyl = self._find_carbonyl_c(start, end)
+                previous_was_peptide = previous_carbonyl is not None
+                if previous_carbonyl is None:
+                    self.warnings.append(
+                        f"Carbonyl C not found for residue {code!r}; "
+                        "subsequent peptide linkage may be unavailable"
+                    )
+            else:
+                previous_carbonyl = None
+                previous_was_peptide = False
 
     # Tree walking
 
@@ -179,31 +255,163 @@ class PeptideHandler:
                         break
         return codes
 
-    def _add_monomer_script(self, script_str: str) -> None:
-        """Parse a monomer SCRIPT and transfer atoms/bonds into self.state."""
+    def _add_monomer_script(self, script_str: str) -> bool:
+        """Parse a monomer and append its atoms and bonds to the state."""
         try:
             result = self._parser.parse(script_str)
-            if not result["success"] or result["molecule"] is None:
-                return
+        except Exception as e:
+            self.errors.append(f"Parser exception for monomer {script_str!r}: {e}")
+            return False
+        if not result.get("success") or result.get("molecule") is None:
+            self.errors.append(
+                f"Parse failed for monomer {script_str!r}: "
+                f"{result.get('error', 'unknown parse failure')}"
+            )
+            return False
 
-            core = result["molecule"]
-            if hasattr(core, 'atoms') and hasattr(core, 'bonds'):
-                offset = len(self.state.mol.atoms)
-                for atom in core.atoms:
-                    self.state.mol.add_atom(atom)
-                for bond in core.bonds:
-                    from .mol import CoreBond
-                    new_bond = CoreBond(
-                        bond.begin_atom_idx + offset,
-                        bond.end_atom_idx + offset,
-                        bond.bond_type,
-                        bond_dir=bond.bond_dir,
-                        hapticity=bond.hapticity,
-                        bond_class=bond.bond_class,
+        core = result["molecule"]
+        if not (hasattr(core, 'atoms') and hasattr(core, 'bonds')):
+            self.errors.append(f"Monomer {script_str!r} did not yield a CoreMolecule")
+            return False
+
+        from .mol import CoreBond
+        offset = len(self.state.mol.atoms)
+        for atom in core.atoms:
+            self.state.mol.add_atom(atom)
+        for atom_idx in range(offset, len(self.state.mol.atoms)):
+            self.state.is_bracket[atom_idx] = True
+            atom = self.state.mol.atoms[atom_idx]
+            atom._initial_nbrs = [
+                (nbr + offset) if isinstance(nbr, int) and nbr >= 0 else nbr
+                for nbr in getattr(atom, '_initial_nbrs', [])
+            ]
+
+        valence_increment = {1: 1.0, 2: 2.0, 3: 3.0, 4: 1.5}
+        for bond in core.bonds:
+            begin = bond.begin_atom_idx + offset
+            end = bond.end_atom_idx + offset
+            self.state.mol.add_bond_obj(CoreBond(
+                begin, end, bond.bond_type,
+                bond_dir=bond.bond_dir,
+                hapticity=bond.hapticity,
+                bond_class=bond.bond_class,
+                translation=getattr(bond, 'translation', (0, 0, 0)),
+                control_points=getattr(bond, 'control_points', None),
+            ))
+            bond_type = getattr(bond.bond_type, 'value', bond.bond_type)
+            increment = valence_increment.get(bond_type, 1.0)
+            self.state.valence_used[begin] = self.state.valence_used.get(begin, 0.0) + increment
+            self.state.valence_used[end] = self.state.valence_used.get(end, 0.0) + increment
+        return True
+
+    def _find_backbone_n(self, start: int, end: int) -> Optional[int]:
+        """Find the nitrogen attached to the alpha carbon of a residue."""
+        mol = self.state.mol
+        carbonyl = self._find_carbonyl_c(start, end)
+        if carbonyl is None:
+            return None
+        for alpha_idx, bond_idx in mol.adj.get(carbonyl, []):
+            bond_type = getattr(mol.bonds[bond_idx].bond_type, 'value',
+                                mol.bonds[bond_idx].bond_type)
+            if mol.atoms[alpha_idx].atomic_num != 6 or bond_type != 1:
+                continue
+            for nbr_idx, _ in mol.adj.get(alpha_idx, []):
+                if start <= nbr_idx < end and mol.atoms[nbr_idx].atomic_num == 7:
+                    return nbr_idx
+        return None
+
+    def _find_carbonyl_c(self, start: int, end: int) -> Optional[int]:
+        """Find the backbone carbonyl carbon (C=O attached to N-bearing C-alpha)."""
+        mol = self.state.mol
+        for idx in range(start, min(end, len(mol.atoms))):
+            if mol.atoms[idx].atomic_num != 6:
+                continue
+            has_double_oxygen = False
+            for nbr_idx, bond_idx in mol.adj.get(idx, []):
+                if (mol.atoms[nbr_idx].atomic_num == 8
+                        and getattr(mol.bonds[bond_idx].bond_type, 'value',
+                                    mol.bonds[bond_idx].bond_type) == 2):
+                    has_double_oxygen = True
+                    break
+            if not has_double_oxygen:
+                continue
+            for nbr_idx, bond_idx in mol.adj.get(idx, []):
+                bond_type = getattr(mol.bonds[bond_idx].bond_type, 'value',
+                                    mol.bonds[bond_idx].bond_type)
+                if mol.atoms[nbr_idx].atomic_num != 6 or bond_type != 1:
+                    continue
+                if any(mol.atoms[n].atomic_num == 7
+                       for n, _ in mol.adj.get(nbr_idx, [])):
+                    return idx
+        return None
+
+    def _find_carboxyl_oh(self, carbonyl_idx: int) -> Optional[int]:
+        """Find a singly bonded oxygen attached to a carbonyl carbon."""
+        mol = self.state.mol
+        for nbr_idx, bond_idx in mol.adj.get(carbonyl_idx, []):
+            bond_type = getattr(mol.bonds[bond_idx].bond_type, 'value',
+                                mol.bonds[bond_idx].bond_type)
+            if mol.atoms[nbr_idx].atomic_num == 8 and bond_type == 1:
+                return nbr_idx
+        return None
+
+    def _remove_atom(self, atom_idx: int) -> None:
+        """Remove one atom and consistently remap graph and state indices."""
+        mol = self.state.mol
+        if not 0 <= atom_idx < len(mol.atoms):
+            return
+
+        increments = {1: 1.0, 2: 2.0, 3: 3.0, 4: 1.5}
+        removed_bonds = {idx for _, idx in mol.adj.get(atom_idx, [])}
+        for bond_idx in sorted(removed_bonds, reverse=True):
+            bond = mol.bonds[bond_idx]
+            bond_type = getattr(bond.bond_type, 'value', bond.bond_type)
+            increment = increments.get(bond_type, 1.0)
+            for endpoint in (bond.begin_atom_idx, bond.end_atom_idx):
+                if endpoint != atom_idx:
+                    self.state.valence_used[endpoint] = (
+                        self.state.valence_used.get(endpoint, 0.0) - increment
                     )
-                    self.state.mol.add_bond_obj(new_bond)
-        except Exception:
-            pass  # Degrade gracefully - unknown monomers skip
+            mol.bonds.pop(bond_idx)
+
+        for bond in mol.bonds:
+            if bond.begin_atom_idx > atom_idx:
+                bond.begin_atom_idx -= 1
+            if bond.end_atom_idx > atom_idx:
+                bond.end_atom_idx -= 1
+
+        mol.atoms.pop(atom_idx)
+        self.state.valence_used.pop(atom_idx, None)
+        self.state.is_bracket.pop(atom_idx, None)
+        for book in (self.state.valence_used, self.state.is_bracket):
+            for key in sorted(key for key in book if key > atom_idx):
+                book[key - 1] = book.pop(key)
+
+        for atom in mol.atoms:
+            nbrs = getattr(atom, '_initial_nbrs', None)
+            if nbrs:
+                atom._initial_nbrs = [
+                    nbr - 1 if isinstance(nbr, int) and nbr > atom_idx
+                    else -1 if nbr == atom_idx
+                    else nbr
+                    for nbr in nbrs
+                ]
+
+        mol.adj = {idx: [] for idx in range(len(mol.atoms))}
+        for bond_idx, bond in enumerate(mol.bonds):
+            mol.adj[bond.begin_atom_idx].append((bond.end_atom_idx, bond_idx))
+            mol.adj[bond.end_atom_idx].append((bond.begin_atom_idx, bond_idx))
+        mol._graph_version += 1
+
+        if self.state.current_atom_idx is not None:
+            if self.state.current_atom_idx == atom_idx:
+                self.state.current_atom_idx = None
+            elif self.state.current_atom_idx > atom_idx:
+                self.state.current_atom_idx -= 1
+        self.state.stack = [
+            idx - 1 if idx > atom_idx else idx
+            for idx in self.state.stack if idx != atom_idx
+        ]
 
     # Convenience methods
 
@@ -225,8 +433,8 @@ class PeptideHandler:
             return 'amino_acid'
         if code in PTM_SCRIPT:
             return 'ptm'
-        if code in NUCLEOTIDE_SCRIPT:
-            return 'nucleotide'
+        if code in NUCLEOBASE_SCRIPT:
+            return 'nucleobase'
         if code in NUC_MOD_SCRIPT:
             return 'nuc_mod'
         return 'unknown'

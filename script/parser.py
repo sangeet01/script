@@ -626,11 +626,6 @@ class SCRIPTInterpreter(Interpreter):
             if isinstance(child, Token) and child.type == 'THICKNESS_CLASS':
                 cls = str(child)
             elif isinstance(child, Tree) and child.data.lstrip('!') == 'thickness_args':
-                # Collect FLOAT / INT / IDENTIFIER tokens in order
-                for sub in child.iter_subtrees():
-                    for t in sub.children if hasattr(sub, 'children') else []:
-                        pass
-                # Simpler: scan all tokens in thickness_args
                 for t in child.scan_values(lambda x: isinstance(x, Token)):
                     if not isinstance(t, Token):
                         continue
@@ -638,7 +633,12 @@ class SCRIPTInterpreter(Interpreter):
                     if t.type in ('FLOAT', 'INT'):
                         try:
                             args.append(float(s) if t.type == 'FLOAT' else int(s))
-                        except: pass
+                        except ValueError as e:
+                            import warnings
+                            warnings.warn(
+                                f"Cannot parse thickness argument {s!r}: {e}",
+                                stacklevel=2,
+                            )
                     elif t.type == 'IDENTIFIER':
                         args.append(s)
         self._pending_thickness = (cls or 'Constant', tuple(args))
@@ -774,8 +774,14 @@ class SCRIPTInterpreter(Interpreter):
         hapticity = 0
         for tok in tokens:
             if tok.type == 'INT':
-                try: hapticity = int(str(tok))
-                except: pass
+                try:
+                    hapticity = int(str(tok))
+                except ValueError as e:
+                    import warnings
+                    warnings.warn(
+                        f"Cannot parse haptic bond integer {tok!r}: {e}",
+                        stacklevel=2,
+                    )
         self._next_bond_order = 4
         self._next_bond_class = "star"
         self._next_hapticity = hapticity
@@ -909,7 +915,10 @@ class SCRIPTInterpreter(Interpreter):
             # so add_ring uses the named-register path (first call stores
             # the register, second call closes the ring). Passing as int
             # would hit the V2 back-count path and compute the wrong target.
-            self.state.add_ring(str(legacy_ring_count), bond_order=1)
+            self.state.add_ring(
+                str(legacy_ring_count), bond_order=1,
+                _from_smiles_compat=True,
+            )
             
     def _handle_bracket_atom(self, node):
         element = "C"
@@ -1106,11 +1115,29 @@ class SCRIPTInterpreter(Interpreter):
         try:
             result = SCRIPTInterpreter._shared_poly_parser.parse(expansion)
             if not result.get("success") or result.get("molecule") is None:
+                import warnings
+                warnings.warn(
+                    f"Polyatomic ion expansion {formula!r} -> {expansion!r} "
+                    f"failed: {result.get('error', 'unknown parse failure')}",
+                    stacklevel=2,
+                )
                 return
             core = result["molecule"]
             if not hasattr(core, 'atoms') or not hasattr(core, 'bonds'):
+                import warnings
+                warnings.warn(
+                    f"Polyatomic ion expansion {formula!r} -> {expansion!r} "
+                    "did not yield a CoreMolecule.",
+                    stacklevel=2,
+                )
                 return
-        except Exception:
+        except Exception as e:
+            import warnings
+            warnings.warn(
+                f"Polyatomic ion expansion {formula!r} -> {expansion!r} "
+                f"raised {type(e).__name__}: {e}",
+                stacklevel=2,
+            )
             return
 
         # Transfer atoms/bonds into the current state machine.
@@ -1204,16 +1231,28 @@ class SCRIPTInterpreter(Interpreter):
                     self._parse_query_primitives(child, result)
                 elif first == '#':
                     if len(vals) > 1:
-                        try: result['query_atomic_nums'].append(int(vals[1]))
-                        except ValueError: pass
+                        try:
+                            result['query_atomic_nums'].append(int(vals[1]))
+                        except ValueError:
+                            import warnings
+                            warnings.warn(
+                                f"Invalid atomic number in query atom: {vals[1]!r}",
+                                stacklevel=2,
+                            )
                 elif first == 'R':
                     result['query_ring'] = int(vals[1]) if len(vals) > 1 else 0
                 elif first == 'r':
                     result['query_ring'] = int(vals[1]) if len(vals) > 1 else 0
                 elif first == 'v':
                     if len(vals) > 1:
-                        try: result['query_valence'] = int(vals[1])
-                        except ValueError: pass
+                        try:
+                            result['query_valence'] = int(vals[1])
+                        except ValueError:
+                            import warnings
+                            warnings.warn(
+                                f"Invalid valence in query atom: {vals[1]!r}",
+                                stacklevel=2,
+                            )
                 elif first == 'H':
                     result['query_hcount'] = int(vals[1]) if len(vals) > 1 else 1
                 elif first == 'a':
@@ -1520,7 +1559,10 @@ class SCRIPTInterpreter(Interpreter):
             # Legacy SMILES-style ring closures use digit pairs (1...1, 2...2).
             # The digit is a register LABEL, not a ring size. Pass as string
             # so add_ring uses the named-register path.
-            self.state.add_ring(str(ring_num), bond_order=self._next_bond_order)
+            self.state.add_ring(
+                str(ring_num), bond_order=self._next_bond_order,
+                _from_smiles_compat=True,
+            )
 
     def _parse_ring_num(self, tree) -> int:
         # Collect all tokens in order

@@ -24,6 +24,9 @@ from rich.rule import Rule
 from rich.padding import Padding
 from rich import box
 
+# Keep CLI version reporting aligned with the package metadata.
+from script import __version__ as _SCRIPT_VERSION
+
 console = Console()
 
 # ── Brand colours ─────────────────────────────────────────────────────────────
@@ -158,7 +161,7 @@ class SCRGroup(click.Group):
               show_default=True,
               help="Input format.")
 @click.option("--no-draw", is_flag=True, help="Skip structure drawing, show info only.")
-@click.version_option("3.0.0", "-v", "--version", message="SCRIPT v%(version)s")
+@click.version_option(_SCRIPT_VERSION, "-v", "--version", message="SCRIPT v%(version)s")
 @click.pass_context
 def main(ctx, from_fmt, no_draw):
     """
@@ -500,7 +503,7 @@ def about():
     table = Table(box=box.SIMPLE, show_header=False, padding=(0, 2))
     table.add_column("", style=DIM,    min_width=16)
     table.add_column("", style=ACCENT)
-    table.add_row("Version",     "3.0.0")
+    table.add_row("Version",     _SCRIPT_VERSION)
     table.add_row("Grammar",     "LALR(1) via Lark")
     table.add_row("Design basis","Paninian linguistics (Ashtadhyayi)")
     table.add_row("Canonicalization","Morgan–Weisfeiler–Lehman")

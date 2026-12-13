@@ -347,43 +347,32 @@ class ChiralResolver:
         return rings
 
     def _ring_has_asymmetric_substitution(self, ring: list, exclude_idx: int) -> bool:
-        """Check if a ring has 2+ different substituents at non-equivalent
-        positions (i.e., the substitution pattern breaks mirror symmetry).
-
-        For a Cp ring, if there are 2+ substituents (excluding H and the
-        metal bond) at different ring positions, the ring is prochiral.
-        """
+        """Check whether external substituents break the ring's mirror symmetry."""
         substituents = []
-        for ring_atom in ring:
+        for ring_pos, ring_atom in enumerate(ring):
             for nbr, _ in self.mol.adj.get(ring_atom, []):
                 if nbr == exclude_idx:
                     continue
                 if nbr in ring:
                     continue
-                # This is an external substituent
                 nbr_atom = self.mol.atoms[nbr]
-                # Skip implicit H (atomic_num=1 with no further substituents)
                 if nbr_atom.atomic_num == 1:
                     continue
-                substituents.append((ring_atom, nbr_atom.atomic_num))
+                substituents.append((ring_pos, nbr_atom.atomic_num))
 
-        # Need 2+ substituents at DIFFERENT ring positions
         if len(substituents) < 2:
             return False
 
-        # Check if substituents are at different positions with different types
-        positions = set(s[0] for s in substituents)
-        if len(positions) < 2:
-            return False  # all substituents at same position (not a ring)
+        if len({s[1] for s in substituents}) > 1:
+            return len({s[0] for s in substituents}) > 1
 
-        # Check if at least 2 substituents have different atomic numbers
-        atomic_nums = set(s[1] for s in substituents)
-        if len(atomic_nums) < 2:
-            # Same substituent type — could still be chiral if at non-symmetric
-            # positions, but for simplicity we require different types
-            return False
-
-        return True
+        ring_size = len(ring)
+        positions = sorted(s[0] for s in substituents)
+        for i, p1 in enumerate(positions):
+            for p2 in positions[i + 1:]:
+                if p2 != (ring_size - p1) % ring_size:
+                    return True
+        return False
 
     def _detect_pseudoasymmetric_centers(self):
         """Yatha-samkhya: detect pseudoasymmetric (r/s) centers.
@@ -557,66 +546,3 @@ class ChiralResolver:
                 return False
         return True
 
-    def _get_cip_priority(self, n_idx: int, parent_idx: int, depth: int, visited: set = None) -> tuple:
-        """
-        Recursive CIP priority assignment.
-        Reference: (atomic_num, mass, -charge, (sorted_neighbor_priorities...))
-        """
-        if n_idx == -1: # Implicit H
-            return (1, 1, 0, ())
-            
-        if depth == 0:
-            return (0, 0, 0, ())
-
-        if visited is None:
-            visited = {parent_idx}
-        
-        if n_idx in visited:
-            return (0, 0, 0, ()) # Avoid cycles
-
-        atom = self.mol.atoms[n_idx]
-        new_visited = visited | {n_idx}
-        
-        # Collect priorities of neighbors
-        nbr_priorities = []
-        for nbr_idx, _ in self.mol.adj.get(n_idx, []):
-            if nbr_idx == parent_idx:
-                continue
-            nbr_priorities.append(self._get_cip_priority(nbr_idx, n_idx, depth - 1, new_visited))
-            
-        # Add implicit H priorities
-        hcount = getattr(atom, 'implicit_hs', 0) or 0
-        for _ in range(hcount):
-            nbr_priorities.append((1, 1, 0, ()))
-            
-        # Sort neighbor priorities descending for comparison
-        nbr_priorities.sort(reverse=True)
-        
-        mass = atom.isotope if atom.isotope > 0 else _standard_mass(atom.atomic_num)
-        return (atom.atomic_num, mass, -atom.formal_charge, tuple(nbr_priorities))
-
-    def _permutation_sign(self, original: List, target: List) -> int:
-        """
-        Compute the sign of the permutation that transforms `original` into `target`.
-        Returns +1 (even) or -1 (odd).
-        """
-        if len(original) != len(target):
-            return 1
-            
-        # Build mapping from value to position in target
-        pos = {v: i for i, v in enumerate(target)}
-        
-        # Permutation list
-        try:
-            perm = [pos[v] for v in original]
-        except KeyError:
-            return 1
-            
-        # Count inversions
-        inversions = 0
-        for i in range(len(perm)):
-            for j in range(i + 1, len(perm)):
-                if perm[i] > perm[j]:
-                    inversions += 1
-        
-        return 1 if inversions % 2 == 0 else -1

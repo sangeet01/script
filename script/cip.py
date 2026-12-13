@@ -38,6 +38,9 @@ def compute_cip_priorities(mol, atom_idx: int,
     ``calculate_ranks(mol)`` for the *current* graph state. Passing it
     explicitly avoids re-running the Morgan-WL loop once per chiral atom
     when this function is called in a loop by ChiralResolver.resolve.
+
+    Embedded stereochemistry is included as a tie-breaker for otherwise
+    identical ligands, before the final stable rank/index tie-breakers.
     """
     neighbors = mol.get_neighbors(atom_idx)
     if mol.atoms[atom_idx].implicit_hs > 0:
@@ -64,22 +67,64 @@ def compute_cip_priorities(mol, atom_idx: int,
         from .ranking import calculate_ranks
         rank_map = calculate_ranks(mol)
 
+    chiral_centers = getattr(mol, 'chiral_centers', {}) or {}
     priorities = []
     for nbr_idx in neighbors:
         if nbr_idx == -2:
-            # Lone-pair ghost neighbour — lowest CIP priority
-            priorities.append(((0, 0), 1000001, -2))
+            priorities.append(((0, 0, ()), (), 1000001, -2))
             continue
         if nbr_idx == -1:
-            # Implicit H ghost neighbour
-            priorities.append(((1, 0), 1000000, -1))
+            priorities.append(((1, 0, ()), (), 1000000, -1))
             continue
         priority = _compute_priority_tuple(mol, nbr_idx, atom_idx, depth=depth)
-        rank = rank_map.get(nbr_idx, 999999) if nbr_idx != -1 else 1000000
-        priorities.append((priority, rank, nbr_idx))
+        embedded = _embedded_stereo_descriptor(
+            mol, nbr_idx, chiral_centers, parent_idx=atom_idx,
+        )
+        rank = rank_map.get(nbr_idx, 999999)
+        priorities.append((priority, embedded, rank, nbr_idx))
 
-    priorities.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    return [idx for _, _, idx in priorities]
+    priorities.sort(key=lambda x: (x[0], x[1], x[2], x[3]), reverse=True)
+    return [idx for _, _, _, idx in priorities]
+
+
+def _embedded_stereo_descriptor(mol, nbr_idx: int,
+                                 chiral_centers: Dict[int, int],
+                                 parent_idx: int = -1,
+                                 visited: Optional[Set[int]] = None,
+                                 depth: int = 8) -> Tuple:
+    """Return a stable nested descriptor for stereocentres in one ligand."""
+    if depth == 0 or nbr_idx < 0 or nbr_idx >= len(mol.atoms):
+        return ()
+    if visited is None:
+        visited = set()
+    if nbr_idx in visited:
+        return ()
+    visited = visited | {nbr_idx}
+
+    if nbr_idx in chiral_centers:
+        atom = mol.atoms[nbr_idx]
+        own = (
+            chiral_centers[nbr_idx],
+            1 if getattr(atom, '_pseudoasymmetric', False) else 0,
+        )
+    else:
+        own = (-1, 0)
+
+    children = []
+    for sub_nbr, _ in mol.adj.get(nbr_idx, []):
+        if sub_nbr == parent_idx:
+            continue
+        descriptor = _embedded_stereo_descriptor(
+            mol, sub_nbr, chiral_centers,
+            parent_idx=nbr_idx, visited=visited, depth=depth - 1,
+        )
+        if descriptor:
+            children.append(descriptor)
+    children.sort()
+
+    if own[0] < 0 and not children:
+        return ()
+    return (own, tuple(children))
 
 
 def _compute_priority_tuple(mol, atom_idx: int, parent_idx: int,

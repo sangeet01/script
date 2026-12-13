@@ -1,15 +1,29 @@
-"""
-SCRIPT Local Ring Handler - Core differentiating feature
-Implements local ring encoding: digit after atom = atoms back to connect
+"""SCRIPT Local Ring Handler for legacy V1 ring notation.
+
+Production SCRIPT uses V2 ``&N`` closures; this module remains for legacy
+SMILES conversion.
 """
 
 import re
+import warnings
 from typing import Dict, List, Tuple
 
+
+def _deprecation_warn():
+    warnings.warn(
+        "script.local_rings handles legacy V1 ring notation. Production "
+        "SCRIPT uses V2 &N ring closures; use this module only for legacy "
+        "SMILES interop.",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+
+
 class LocalRingHandler:
-    """Handle SCRIPT local ring closures"""
+    """Handle legacy V1 local ring closures."""
     
     def __init__(self):
+        _deprecation_warn()
         self.ring_connections = {}  # {ring_id: (start_atom, end_atom, bond)}
     
     def parse_local_rings(self, script_string: str) -> Tuple[str, Dict[int, Tuple[int, int, str]]]:
@@ -25,9 +39,8 @@ class LocalRingHandler:
         # SCRIPT: atom [optional_bond] digit [optional_bond] digit ...
         connections = []
         
-        # We'll use a regex that matches the ring closure part specifically
-        # (optional bond + digit)
-        ring_pattern = re.compile(r'([-=#:/\\.]?|->|<-)(\d+|%\d\d)')
+        # A period is a fragment separator, not a bond character.
+        ring_pattern = re.compile(r'([-=#:/\\]?|->|<-)(\d+|%\d\d)')
         
         cleaned_chars = list(script_string)
         # Track characters to remove (indices)
@@ -46,6 +59,7 @@ class LocalRingHandler:
                 
                 # Parse back-count
                 if ring_part.startswith('%'):
+                    # SMILES %DD labels always contain exactly two digits.
                     back_count = int(ring_part[1:])
                 else:
                     back_count = int(ring_part)
@@ -134,9 +148,11 @@ class LocalRingHandler:
         return positions
 
 def parse_local_rings(script_string: str) -> Tuple[str, Dict[int, Tuple[int, int, str]]]:
+    """Parse legacy V1 local rings. Prefer V2 ``&N`` notation."""
     handler = LocalRingHandler()
     return handler.parse_local_rings(script_string)
 
 def convert_local_to_smiles_rings(script_string: str) -> str:
+    """Convert legacy V1 local rings to SMILES ring labels."""
     handler = LocalRingHandler()
     return handler.convert_to_smiles_rings(script_string)

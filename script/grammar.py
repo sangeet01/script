@@ -1,171 +1,75 @@
-"""
-SCRIPT Grammar - Optional Lark/PLY parser from EBNF
-"""
+"""Loader and smoke-test helper for the production SCRIPT grammar."""
 
-import os
 from pathlib import Path
 
-# SCRIPT Grammar in Lark EBNF format
-SCRIPT_GRAMMAR = '''
-// SCRIPT.lark - Stub grammar for grammar.py module
-// WARNING: this is NOT the production grammar.
-// The production grammar is grammar.lark (33KB).
-// Based on SCRIPT specification v1.0 (organic subset only)
+GRAMMAR_LARK_PATH = Path(__file__).parent / "grammar.lark"
 
-%import common (WS, NUMBER, SIGNED_NUMBER)
-%ignore WS
-
-// === Start rule ===
-start: script
-
-// === Top-level: multi-component with . separator ===
-script: component ("." component)*
-
-component: molecular_chain
-         | peptide_block
-         | polymer_block
-
-// === Core molecular chain ===
-molecular_chain: chain_element+
-
-chain_element: atom_expr
-             | bond
-             | local_ring
-             | branch
-
-atom_expr: organic_atom
-         | bracket_atom
-
-// Organic subset (no brackets needed)
-organic_atom: "B" "r"?
-            | "C" "l"?
-            | "N"
-            | "O" 
-            | "P"
-            | "S"
-            | "F"
-            | "I"
-
-// Bracket atoms [element@charge]
-bracket_atom: "[" isotope? element chiral? hcount? charge? ring_class? "]"
-
-element: /[A-Z][a-z]?/
-isotope: NUMBER
-chiral: "@" | "@@" | "@SP" | "@OH" | "@AX"
-hcount: "H" NUMBER?
-charge: "+" NUMBER? | "-" NUMBER? | "++" | "--"
-ring_class: ":" /[A-Z]/
-
-// Chemical bonds
-bond: "-" | "=" | "#" | ":" | "/" | "\\\\" | "->"
-
-// Branches in parentheses
-branch: "(" molecular_chain ")"
-
-// Local ring closures (digit after atom)
-local_ring: DIGIT | "%" DIGIT DIGIT
-
-// === Peptide blocks ===
-peptide_block: "{" amino_sequence "}" local_ring?
-
-amino_sequence: amino_acid ("." amino_acid)*
-
-amino_acid: AA_CODE | PTM_CODE | bridge_ref
-
-AA_CODE: "A"|"R"|"N"|"D"|"C"|"E"|"Q"|"G"|"H"|"I"|"L"|"K"|"M"|"F"|"P"|"S"|"T"|"W"|"Y"|"V"
-PTM_CODE: "pS" | "pT" | "pY" | "mK"
-bridge_ref: "[" /[A-Z]/ "]"
-
-// === Polymer blocks ===
-polymer_block: "{" molecular_chain "}" repeat_spec?
-
-repeat_spec: "n" | NUMBER | stochastic
-stochastic: NUMBER "." NUMBER
-
-// === Terminals ===
-DIGIT: "0".."9"
-NUMBER: DIGIT+
-
-// Comments (optional)
-COMMENT: /#.*/
-%ignore COMMENT
-'''
 
 def get_grammar() -> str:
-    """Get the SCRIPT grammar string"""
-    return SCRIPT_GRAMMAR
+    """Return the production SCRIPT grammar from ``grammar.lark``."""
+    return load_grammar_from_file(GRAMMAR_LARK_PATH)
 
-def save_grammar_file(filepath: str = None) -> str:
-    """Save the stub grammar to a file and return the path.
 
-    WARNING: never call without an explicit filepath.  The default (None)
-    would write next to this module -- potentially overwriting grammar.lark,
-    the 33 KB production grammar.  Pass an explicit path such as a temp dir.
-    """
+def load_grammar_from_file(filepath=None) -> str:
+    """Load a grammar file, raising if the requested file does not exist."""
+    if filepath is None:
+        filepath = GRAMMAR_LARK_PATH
+    filepath = Path(filepath)
+    if not filepath.exists():
+        raise FileNotFoundError(
+            f"SCRIPT grammar file not found: {filepath}. "
+            "Check [tool.setuptools.package-data] in pyproject.toml."
+        )
+    with filepath.open('r', encoding='utf-8') as grammar_file:
+        return grammar_file.read()
+
+
+def save_grammar_file(filepath=None) -> str:
+    """Save a copy of the production grammar; an explicit path is required."""
     if filepath is None:
         raise ValueError(
-            "save_grammar_file() requires an explicit filepath.  "
-            "Calling without one risks overwriting grammar.lark, the "
-            "production LALR grammar.  Pass a safe destination, e.g. "
-            "a temporary directory."
+            "save_grammar_file() requires an explicit filepath; "
+            "omitting it risks overwriting the production grammar."
         )
-
-    with open(filepath, 'w') as f:
-        f.write(SCRIPT_GRAMMAR)
-
+    grammar = get_grammar()
+    with open(filepath, 'w', encoding='utf-8') as grammar_file:
+        grammar_file.write(grammar)
     return str(filepath)
 
-def load_grammar_from_file(filepath: str = None) -> str:
-    """Load grammar from file"""
-    if filepath is None:
-        filepath = Path(__file__).parent / "grammar.lark"
-    
-    if os.path.exists(filepath):
-        with open(filepath, 'r') as f:
-            return f.read()
-    else:
-        # Return built-in grammar
-        return SCRIPT_GRAMMAR
 
-# Grammar validation and testing
 def test_grammar():
-    """Test grammar with sample inputs"""
+    """Parse representative inputs with the production LALR grammar."""
     try:
         from lark import Lark
-        
-        parser = Lark(SCRIPT_GRAMMAR, start='start', parser='lalr')
-        
-        test_cases = [
-            "C",           # Methane
-            "CCO",         # Ethanol
-            "C=O",         # Formaldehyde
-            "C1CCCCC6",    # Cyclohexane (local ring)
-            "{A}",         # Alanine
-            "{A.G.S}",     # Tripeptide
-            "CC{A}O",      # Mixed structure
-        ]
-        
-        results = {}
-        for case in test_cases:
-            try:
-                tree = parser.parse(case)
-                results[case] = "OK"
-            except Exception as e:
-                results[case] = "FAIL: " + str(e)
-        
-        return results
-    
     except ImportError:
         return {"error": "Lark not available for testing"}
 
+    import re
+
+    grammar = re.sub(
+        r"(?m)^([a-z][a-z0-9_]*)\s*:", r"!\1:", get_grammar()
+    )
+    parser = Lark(grammar, start='start', parser='lalr')
+    cases = [
+        "C",
+        "CCO",
+        "C=O",
+        "CCCCCC&6-",
+        "C:C:C:C:C:C&6:",
+        "{A}",
+        "{A.G.S}",
+    ]
+    results = {}
+    for case in cases:
+        try:
+            parser.parse(case)
+            results[case] = "OK"
+        except Exception as e:
+            results[case] = f"FAIL: {e}"
+    return results
+
+
 if __name__ == "__main__":
-    # Test the grammar
     print("Testing SCRIPT grammar...")
-    results = test_grammar()
-    
-    for case, result in results.items():
-        print("  {:12} -> {}".format(case, result))
-    
-    # Save grammar file
-    grammar_path = save_grammar_file()
-    print(f"\nGrammar saved to: {grammar_path}")
+    for case, result in test_grammar().items():
+        print(f"  {case:12} -> {result}")

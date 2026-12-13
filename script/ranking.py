@@ -32,10 +32,8 @@ def calculate_ranks(mol) -> Dict[int, int]:
     rank_map = _calculate_ranks_uncached(mol)
 
     # Store back on the instance if the cache slot is available.
-    # NOTE: we intentionally do NOT cache when mol has been unpickled from
-    # another process: hash() randomises per-process (PYTHONHASHSEED), so a
-    # cache populated in process A is invalid in process B.  We detect this by
-    # checking _rank_cache_pid.  On a pid mismatch the cache is rebuilt.
+    # Keep the pid guard as defense in depth against future process-local
+    # components being added to the rank invariants.
     if cache_version is not None:
         import os as _os
         try:
@@ -100,7 +98,9 @@ def _calculate_ranks_uncached(mol) -> Dict[int, int]:
                     if bond.begin_atom_idx == i:
                         canon_t = t
                     else:
-                        canon_t = (-t[0], -t[1], -t[2])
+                        # Normalize negative zero so reversed periodic bonds
+                        # have the same stable representation.
+                        canon_t = (-t[0] + 0.0, -t[1] + 0.0, -t[2] + 0.0)
                     nbr_info.append((invariants[nbr_idx], bond_val, canon_t))
                 else:
                     nbr_info.append((invariants[nbr_idx], bond_val))
@@ -160,15 +160,14 @@ def _get_bond_order(bt) -> int:
 def _stable_hash(obj) -> int:
     """Produces a stable 64-bit integer hash from a python object.
 
-    Original implementation used SHA-256, which dominated the parser's
-    runtime for chiral molecules (1152 SHA-256 calls per glucose parse).
-    The rank map only needs to be stable *within a single process* — it
-    is never serialised or compared across runs — so Python's built-in
-    ``hash()`` is sufficient and ~50× faster. We mask to 63 bits to keep
-    the value positive (avoids edge cases with negative hashes in tuple
-    comparisons downstream).
+    The rank map contributes to canonical output, so its hash must be
+    deterministic across interpreter processes and versions.
     """
-    return hash(obj) & 0x7FFFFFFFFFFFFFFF
+    import hashlib
+    digest = hashlib.blake2b(
+        repr(obj).encode('utf-8', errors='replace'), digest_size=8
+    ).digest()
+    return int.from_bytes(digest, 'big') & 0x7FFFFFFFFFFFFFFF
 
 def _get_rank_order(values: List) -> Dict[int, int]:
     """Converts a list of invariant hashes into a 0-indexed rank map."""
