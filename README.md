@@ -494,13 +494,8 @@ Resolved since the last major release: graft copolymer atomic expansion (now gra
 ## Versioning
 
 The notation specification is SCRIPT V3. Codebase features tagged V4/V4.1-V4.8
-(LEAP71 lattice beams and thickness classes, explicit spline control points,
-3-centre-2-electron bridge bonds, graft copolymer expansion, E/Z bond-direction
-tokens, CIP-direct tetrahedral encoding with parity-seeded Path-A tags, and
-the parser/validator recursion fix) ship from release 4.0.0 onward; the
-`3.0.0` tag predates them. Feature tags in source comments (V3.x, V4.x)
-record when a construct entered the grammar, not separate installable
-products.
+(Lattice beams and thickness classes, explicit spline control points, 3-centre-2-electron bridge bonds, graft copolymer expansion, E/Z bond-direction
+tokens, CIP-direct tetrahedral encoding with parity-seeded Path-A tags, and the parser/validator recursion fix) ship from release 4.0.0 onward; the `3.0.0` tag predates them. Feature tags in source comments (V3.x, V4.x) record when a construct entered the grammar, not separate installable products.
 
 ---
 
