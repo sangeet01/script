@@ -1,12 +1,12 @@
 {
   "head_to_head": {
-    "delta_pct": -1.11,
+    "delta_pct": -0.04,
     "rdkit_exact_pct": 100.0,
     "script_beats_rdkit": false,
-    "script_exact_pct": 98.89
+    "script_exact_pct": 99.96
   },
   "manifest": "experiments/data/chembl_pilot_v1.tsv",
-  "manifest_sha256": "7ca66958376f6497cb54b2153fb27673d31375cec191100e716e451578bb38cf",
+  "manifest_sha256": "25eac852cc391f76480934dbaa82dfb9af656a040d5c2972a750b9a024195a53",
   "rdkit_baseline_arm": {
     "canonical_idempotent": 10000,
     "canonical_idempotent_pct": 100.0,
@@ -20,24 +20,22 @@
     "result_file": "experiments/results/chembl_pilot_v1_rdkit_baseline.jsonl",
     "top_failure_reasons": {}
   },
-  "rdkit_version": "2026.03.5",
+  "rdkit_version": "2026.09.3",
   "script_arm": {
-    "canonical_idempotent": 9410,
-    "canonical_idempotent_pct": 94.1,
-    "exact_roundtrip": 9889,
-    "exact_roundtrip_pct": 98.89,
+    "canonical_idempotent": 9998,
+    "canonical_idempotent_pct": 99.98,
+    "exact_roundtrip": 9996,
+    "exact_roundtrip_pct": 99.96,
     "failure_stages": {
-      "decode": 26,
-      "fidelity": 85,
-      "pass": 9889
+      "fidelity": 4,
+      "pass": 9996
     },
     "inchi_layer_diffs": {},
     "records": 10000,
     "result_file": "experiments/results/chembl_pilot_v1_script.jsonl",
     "top_failure_reasons": {
-      "isomeric_smiles_mismatch": 85,
-      "script_decoding_none": 26
+      "isomeric_smiles_mismatch": 4
     }
   },
-  "script_commit": "b60578d089389c64b5915f84a72a9507475b5592"
+  "script_commit": "5046e2c22b6bd96b50b9623d05ebf265935fdcba"
 }
