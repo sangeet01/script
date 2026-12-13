@@ -54,8 +54,8 @@ AMINO_ACID_SCRIPT: Dict[str, str] = {
 # Post-translational modifications (native SCRIPT V2).
 # Aromatic PTMs (pY, nitY, Pyl) converted from SMILES via RDKit bridge.
 PTM_SCRIPT: Dict[str, str] = {
-    'pS':  'N[C@@H](COP(=O)(O)O)C(=O)O',
-    'pT':  'N[C@@H]([C@H](C)OP(=O)(O)O)C(=O)O',
+    'pS':  'N[C@@H](CO[P](=O)(O)O)C(=O)O',
+    'pT':  'N[C@@H]([C@H](C)O[P](=O)(O)O)C(=O)O',
     'pY':  'N[C@RH](C(O)=O)CC:C:C:C(:C:C&6:)O[P](=O)(O)O',
     'mK':  'N[C@@H](CCCCNC)C(=O)O',
     'mR':  'N[C@@H](CCCNC(=N)NC)C(=O)O',
@@ -196,6 +196,8 @@ class PeptideHandler:
                 else:
                     if oh_idx is not None:
                         self._remove_atom(oh_idx)
+                        if oh_idx < previous_carbonyl:
+                            previous_carbonyl -= 1
                         if oh_idx < start:
                             start -= 1
                             end -= 1

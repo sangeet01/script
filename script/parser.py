@@ -252,6 +252,10 @@ class SCRIPTInterpreter(Interpreter):
         """Handle peptide_chain whether as direct component or inside molecular_chain."""
         ph = PeptideHandler(self.state)
         ph.handle(tree)
+        if ph.errors:
+            raise ValueError(
+                "invalid peptide block: " + "; ".join(ph.errors[:3])
+            )
 
     def polymer(self, tree):
         """Handle top-level polymer node (direct child of component)."""
