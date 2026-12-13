@@ -54,7 +54,10 @@ class SCRIPTValidator:
         """Attempt a full parse; return True on success."""
         try:
             parser = self._get_parser()
-            result = parser.parse(script_string)
+            # SCRIPTParser.parse normally invokes this validator before it
+            # builds the molecule. Skip that outer validation here to avoid
+            # Validator -> Parser -> Validator recursion.
+            result = parser.parse(script_string, _skip_validation=True)
             return bool(result.get("success", False))
         except Exception:
             return False

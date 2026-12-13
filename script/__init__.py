@@ -21,30 +21,41 @@ def _make_rdkit_stub(fn_name: str):
     _stub.__name__ = fn_name
     return _stub
 
+
+def _rdkit_is_installed() -> bool:
+    """Return whether RDKit itself can be imported."""
+    try:
+        import rdkit  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
 # RDKit-dependent names — real callables when RDKit is present, clear stubs otherwise.
 # All are hoisted to the top level so the quickstart works without sub-module imports.
-try:
+if _rdkit_is_installed():
     from .rdkit_bridge import (
         smiles_to_script as smiles_to_script,
         script_to_smiles as script_to_smiles,
         from_rdkit       as from_rdkit,
-        to_rdkit         as to_rdkit,
+        CoreToRDKit      as CoreToRDKit,
         SCRIPTFromMol    as SCRIPTFromMol,
         MolFromSCRIPT    as MolFromSCRIPT,
     )
+    to_rdkit = CoreToRDKit
     _RDKIT_AVAILABLE = True
-except ImportError:
+else:
     smiles_to_script = _make_rdkit_stub("smiles_to_script")
     script_to_smiles = _make_rdkit_stub("script_to_smiles")
     from_rdkit       = _make_rdkit_stub("from_rdkit")
     to_rdkit         = _make_rdkit_stub("to_rdkit")
+    CoreToRDKit      = _make_rdkit_stub("CoreToRDKit")
     SCRIPTFromMol    = _make_rdkit_stub("SCRIPTFromMol")
     MolFromSCRIPT    = _make_rdkit_stub("MolFromSCRIPT")
     _RDKIT_AVAILABLE = False
 
-try:
-    from .visualizer import draw_molecule as draw_molecule
-except ImportError:
+if _RDKIT_AVAILABLE:
+    from .visualizer import render_mol as draw_molecule
+else:
     draw_molecule = _make_rdkit_stub("draw_molecule")
 
 # Legacy shims — kept for backward compatibility only.

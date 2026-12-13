@@ -480,7 +480,8 @@ class SCRIPTCanonicalizer:
                         else:
                             anubandha = ":" if is_arom else "-"
                         bond_sym = self._bond_symbol(mol.bonds[bond_idx], nbr_idx, mol, ranks)
-                        if is_arom or is_bridge: bond_sym = "" # redundant for &6: and &6<>
+                        if is_bridge or (is_arom and mol.bonds[bond_idx].bond_dir == 0):
+                            bond_sym = "" # redundant for &6: and &6<>
                         ring_closures.append((topo_size, f"{bond_sym}&{topo_size}{anubandha}", nbr_idx))
                     else:
                         # This shouldn't happen with sorted DFS
@@ -673,7 +674,18 @@ class SCRIPTCanonicalizer:
         # Typed bonds
         if bt == BondType.DOUBLE:     base = '='
         elif bt == BondType.TRIPLE:   base = '#'
-        elif bt == BondType.AROMATIC: base = ':'
+        elif bt == BondType.AROMATIC:
+            # Aromatic bonds can carry a directional flag when they are one
+            # of the reference bonds for an adjacent E/Z double bond. Preserve
+            # that direction; the ring's &N: closure carries aromaticity.
+            if bond.bond_dir in (3, 4):
+                is_reverse = (bond.begin_atom_idx == to_atom_idx)
+                if bond.bond_dir == 3:
+                    base = '\\:' if is_reverse else '/:'
+                else:
+                    base = '/:' if is_reverse else '\\:'
+            else:
+                base = ':'
         elif bt == BondType.DATIVE:   base = '->'
         elif bt == BondType.REV_DATIVE: base = '<-'
         elif bt == BondType.TAUTOMERIC: base = '=:'

@@ -433,6 +433,8 @@ bond: DATIVE             // Dative:         ->
     | DOUBLE_BOND        // Double:          =
     | TRIPLE_BOND        // Triple:          #
     | AROMATIC_BOND      // Aromatic:        :
+    | AROMATIC_UP        // Aromatic + up:   /:
+    | AROMATIC_DOWN      // Aromatic + down: \\
     | EXPLICIT_MOBILE    // Tautomeric:     =: or ~:
     | UP_BOND            // Stereo up:       /
     | DOWN_BOND          // Stereo down:     \
@@ -463,6 +465,9 @@ SINGLE_BOND: "-"
 DOUBLE_BOND: "="
 TRIPLE_BOND: "#"
 AROMATIC_BOND: ":"
+// Slash-first forms retain an aromatic bond's directional reference.
+AROMATIC_UP: "/:"
+AROMATIC_DOWN: "\\:"
 EXPLICIT_MOBILE: "~:" | "=:"
 UP_BOND: "/"
 DOWN_BOND: "\\"

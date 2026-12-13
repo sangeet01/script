@@ -22,10 +22,103 @@ pytestmark = pytest.mark.skipif(not RDKIT_AVAILABLE, reason="RDKit not available
 
 if RDKIT_AVAILABLE:
     from rdkit import Chem
-    from rdkit.Chem import inchi as rdInchi
+    from rdkit.Chem import AllChem, inchi as rdInchi
 
 class TestRDKitIntegration:
     """Test SCRIPT-RDKit integration"""
+
+    def test_lone_pair_stereochemistry_roundtrip(self):
+        """A chiral three-coordinate sulfoxonium must retain sulfur stereo."""
+        smiles = "C[C@H]1O[C@@H](C[N+](C)(C)C)C[S@+]1[O-]"
+        source = Chem.MolFromSmiles(smiles)
+        assert source is not None
+        # from_rdkit only needs coordinates for geometry-resolved centres;
+        # supply a deterministic conformer so this focused test avoids its
+        # fallback multi-seed embedding loop.
+        AllChem.Compute2DCoords(source)
+
+        encoded = SCRIPTFromMol(source)
+        assert "[S@R+]" in encoded or "[S@S+]" in encoded
+
+        decoded = MolFromSCRIPT(encoded)
+        assert decoded is not None
+        assert rdInchi.MolToInchiKey(decoded) == rdInchi.MolToInchiKey(source)
+
+    def test_tetra_coordinate_borate_ring_decodes(self):
+        """A bracketed [B-] can use the four bonds of a borate anion."""
+        smiles = "NCCNCc1ccc(C(=O)N[C@H]2Cc3cccc(C(=O)O)c3O[B-]2(O)O)cc1"
+        source = Chem.MolFromSmiles(smiles)
+        assert source is not None
+
+        encoded = SCRIPTFromMol(source)
+        decoded = MolFromSCRIPT(encoded)
+        assert decoded is not None
+        assert rdInchi.MolToInchiKey(decoded) == rdInchi.MolToInchiKey(source)
+
+    def test_hexafluoro_anions_decode(self):
+        """Common P- and Al-3 six-coordinate anions pass valence checks."""
+        for smiles, encoded in (
+            ("F[P-](F)(F)(F)(F)F", "[P-](F)(F)(F)(F)(F)F"),
+            ("[F][Al-3]([F])([F])([F])([F])[F]", "[Al-3](F)(F)(F)(F)(F)F"),
+        ):
+            source = Chem.MolFromSmiles(smiles)
+            assert source is not None
+            decoded = MolFromSCRIPT(encoded)
+            assert decoded is not None
+            assert rdInchi.MolToInchiKey(decoded) == rdInchi.MolToInchiKey(source)
+
+    def test_zero_hydrogen_count_is_preserved(self):
+        """The bridge must not infer hydrogens absent from the core graph."""
+        source = Chem.MolFromSmiles("[Mg]")
+        assert source is not None
+        decoded = MolFromSCRIPT(SCRIPTFromMol(source))
+        assert decoded is not None
+        assert rdInchi.MolToInchiKey(decoded) == rdInchi.MolToInchiKey(source)
+
+    def test_ez_stereo_on_aromatic_ring_closure_roundtrip(self):
+        """A slash on an aromatic ring edge must survive ring serialization."""
+        smiles = r"COc1ccc(OC)c2c1s/c(=N\C(=O)c1ccco1)n2C"
+        source = Chem.MolFromSmiles(smiles)
+        assert source is not None
+
+        encoded = SCRIPTFromMol(source)
+        decoded = MolFromSCRIPT(encoded)
+        assert decoded is not None
+        assert rdInchi.MolToInchiKey(decoded) == rdInchi.MolToInchiKey(source)
+
+    def test_multiple_imine_ez_centers_roundtrip(self):
+        """Resonant ring closures must not aromaticize imine reference bonds."""
+        smiles = "Cc1ccc2c(c1)/N=C/c1ccccc1/C=N/c1cc(C)ccc1OCCCO2"
+        source = Chem.MolFromSmiles(smiles)
+        assert source is not None
+
+        encoded = SCRIPTFromMol(source)
+        decoded = MolFromSCRIPT(encoded)
+        assert decoded is not None
+        assert rdInchi.MolToInchiKey(decoded) == rdInchi.MolToInchiKey(source)
+
+    def test_fused_ring_absolute_stereo_roundtrip(self):
+        """Fused-ring R/S assignments survive conversion through SCRIPT."""
+        smiles = "COc1ccccc1[C@]1(O)C[C@H]2CC[C@@H](C1)N2C[C@H]1COc2cccc(OC)c2O1"
+        source = Chem.MolFromSmiles(smiles)
+        assert source is not None
+
+        AllChem.Compute2DCoords(source)
+        decoded = MolFromSCRIPT(SCRIPTFromMol(source))
+        assert decoded is not None
+        assert rdInchi.MolToInchiKey(decoded) == rdInchi.MolToInchiKey(source)
+
+    def test_pseudoasymmetric_ring_stereo_roundtrip(self):
+        """Interdependent r/s centers are reconciled one at a time."""
+        smiles = "CCO[C@H]1CC[C@](C)(N2CCC(n3c(=O)oc4ccc(C#N)cc43)CC2)CC1"
+        source = Chem.MolFromSmiles(smiles)
+        assert source is not None
+
+        AllChem.Compute2DCoords(source)
+        decoded = MolFromSCRIPT(SCRIPTFromMol(source))
+        assert decoded is not None
+        assert rdInchi.MolToInchiKey(decoded) == rdInchi.MolToInchiKey(source)
+
     
     def test_simple_molecules(self):
         """Test basic molecule conversion"""

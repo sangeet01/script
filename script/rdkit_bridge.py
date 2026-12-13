@@ -34,6 +34,20 @@ def _dot(u, v):
     """Dot product of two 3D vectors."""
     return u[0]*v[0]+u[1]*v[1]+u[2]*v[2]
 
+def _assign_rdkit_cip_labels(mol) -> None:
+    """Populate absolute R/S labels when the RDKit CIP labeler is available."""
+    try:
+        from rdkit.Chem import rdCIPLabeler
+        rdCIPLabeler.AssignCIPLabels(mol)
+    except Exception:
+        pass
+
+def _flip_tetrahedral_tag(atom) -> None:
+    if atom.GetChiralTag() == Chem.ChiralType.CHI_TETRAHEDRAL_CW:
+        atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+    elif atom.GetChiralTag() == Chem.ChiralType.CHI_TETRAHEDRAL_CCW:
+        atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+
 def _signed_dihedral(p1, p2, p3, p4):
     """Signed dihedral p1-p2-p3-p4 in radians."""
     import math
@@ -123,6 +137,7 @@ def _reconcile_stereochemistry_cip(core: CoreMolecule, rd_mol):
     (SCRIPT CIP R/S), not the contextual junction form (DFS-relative).
     """
     has_any_stereo = False
+    _assign_rdkit_cip_labels(rd_mol)
 
     for i, atom in enumerate(core.atoms):
         if not hasattr(atom, '_rdkit_chiral_tag') or atom._rdkit_chiral_tag == 0:
@@ -137,6 +152,17 @@ def _reconcile_stereochemistry_cip(core: CoreMolecule, rd_mol):
         if atom.implicit_hs > 0:
             rdkit_neighbors.append(-1)
 
+        # RDKit stores the chiral tag on a three-coordinate sulfoxonium (and
+        # related lone-pair stereocentres) without an explicit fourth atom.
+        # SCRIPT's CIP/parity model represents that fourth position as a
+        # lowest-priority ghost neighbor, so include it before reconciling the
+        # tag. Keep this in sync with chiral.py and canonical.py.
+        lone_pair_elements = {'S', 'N', 'P', 'Se', 'Te', 'As', 'Sb'}
+        if (atom.symbol in lone_pair_elements
+                and len(rdkit_neighbors) == 3
+                and atom.implicit_hs == 0):
+            rdkit_neighbors.insert(0, -2)
+
         if len(rdkit_neighbors) != 4:
             continue
 
@@ -147,12 +173,19 @@ def _reconcile_stereochemistry_cip(core: CoreMolecule, rd_mol):
         if len(cip_order) != 4:
             continue
 
-        # Transform RDKit tag to CIP-absolute space.
-        # RDKit: 1=CW(@@), 2=CCW(@)
-        # SCRIPT bit convention: 0=R, 1=S
-        rdkit_bit = 0 if atom._rdkit_chiral_tag == 2 else 1
-        parity_rdkit = permutation_parity(rdkit_neighbors, cip_order)
-        cip_bit = rdkit_bit ^ parity_rdkit
+        # Use a standard absolute label where RDKit can assign one. The local
+        # SCRIPT CIP engine remains the fallback, especially for pseudo-
+        # asymmetric r/s centers whose descriptors are relative.
+        cip_label = rd_atom.GetProp('_CIPCode') if rd_atom.HasProp('_CIPCode') else ''
+        if cip_label in ('R', 'S', 'r', 's'):
+            cip_bit = 0 if cip_label in ('R', 'r') else 1
+            if cip_label.islower():
+                atom._cip_pseudoasymmetric = True
+                atom._pseudoasymmetric = True
+        else:
+            rdkit_bit = 0 if atom._rdkit_chiral_tag == 2 else 1
+            parity_rdkit = permutation_parity(rdkit_neighbors, cip_order)
+            cip_bit = rdkit_bit ^ parity_rdkit
 
         # Sthiti: store CIP-absolute bit. The canonicalizer emits @R/@S
         # (frame-independent). The decoder uses this bit directly with
@@ -228,7 +261,11 @@ def from_rdkit(rd_mol) -> CoreMolecule:
         # Detect allene centre: sp-carbon with exactly 2 double bonds
         dbl_count = sum(1 for b in atom.GetBonds()
                         if b.GetBondType() == Chem.BondType.DOUBLE)
-        if dbl_count == 2:
+        # Axial @AX handling applies to cumulene/allene central carbons.
+        # Sulfoximine/sulfoxide sulfur atoms can also have two double bonds,
+        # but their tetrahedral sulfur configuration must go through the CIP
+        # path rather than geometry-based allene handling.
+        if atom.GetAtomicNum() == 6 and dbl_count == 2:
             core_atom.stereo_type = StereoType.ATROPISOMER  # @AX
             core_atom._is_allene_centre = True
 
@@ -336,8 +373,10 @@ def CoreToRDKit(core_mol: CoreMolecule) -> Optional[Any]:
                     atom.SetNumExplicitHs(atom_data.implicit_hs)
                     atom.SetNoImplicit(True)
                 else:
-                    # Let RDKit compute implicit Hs from valence
-                    atom.SetNoImplicit(False)
+                    # The core graph owns its hydrogen count. Allowing RDKit
+                    # to infer one here can silently add H to bracketed atoms
+                    # such as isolated [Mg], changing the represented formula.
+                    atom.SetNoImplicit(True)
                 if getattr(atom_data, 'radical_electrons', 0):
                     atom.SetNumRadicalElectrons(atom_data.radical_electrons)
                 if getattr(atom_data, 'mapping', 0):
@@ -405,6 +444,10 @@ def CoreToRDKit(core_mol: CoreMolecule) -> Optional[Any]:
                     rdkit_order = [n.GetIdx() for n in rd_atom.GetNeighbors()]
                     if atom_data.implicit_hs > 0:
                         rdkit_order.append(-1)
+                    if (atom_data.symbol in {'S', 'N', 'P', 'Se', 'Te', 'As', 'Sb'}
+                            and len(rdkit_order) == 3
+                            and atom_data.implicit_hs == 0):
+                        rdkit_order.insert(0, -2)
                     if len(cip_order) == 4 and len(rdkit_order) == 4:
                         # parity from cip_order to rdkit_order
                         p = permutation_parity(cip_order, rdkit_order)
@@ -423,6 +466,10 @@ def CoreToRDKit(core_mol: CoreMolecule) -> Optional[Any]:
                     rdkit_order = [n.GetIdx() for n in rd_atom.GetNeighbors()]
                     if atom_data.implicit_hs > 0:
                         rdkit_order.append(-1)
+                    if (atom_data.symbol in {'S', 'N', 'P', 'Se', 'Te', 'As', 'Sb'}
+                            and len(rdkit_order) == 3
+                            and atom_data.implicit_hs == 0):
+                        rdkit_order.insert(0, -2)
                     if len(script_order) == 4 and len(rdkit_order) == 4:
                         stored_bit = 0 if tag == 2 else 1
                         p = permutation_parity(script_order, rdkit_order)
@@ -494,6 +541,39 @@ def CoreToRDKit(core_mol: CoreMolecule) -> Optional[Any]:
             if rad:
                 mol.GetAtomWithIdx(i).SetNumRadicalElectrons(rad)
 
+        # Recheck explicit absolute R/S tags against RDKit after sanitization.
+        # This compensates for the SCRIPT CIP fallback on fused and bridged
+        # stereocenters while leaving relative pseudoasymmetric r/s markers to
+        # their dedicated handling.
+        cip_centers = [
+            i for i, atom_data in enumerate(core_mol.atoms)
+            if getattr(atom_data, '_cip_absolute', False)
+        ]
+        seen_tag_orders = set()
+        for _ in range(2 * len(cip_centers) + 1):
+            _assign_rdkit_cip_labels(mol)
+            tag_order = tuple(int(mol.GetAtomWithIdx(i).GetChiralTag())
+                              for i in cip_centers)
+            if tag_order in seen_tag_orders:
+                break
+            seen_tag_orders.add(tag_order)
+
+            mismatch_idx = None
+            for i in cip_centers:
+                atom_data = core_mol.atoms[i]
+                rd_atom = mol.GetAtomWithIdx(i)
+                actual = rd_atom.GetProp('_CIPCode') if rd_atom.HasProp('_CIPCode') else ''
+                bit = getattr(atom_data, '_cip_bit', 0)
+                pseudo = getattr(atom_data, '_cip_pseudoasymmetric', False)
+                wanted = (('r' if bit == 0 else 's') if pseudo
+                          else ('R' if bit == 0 else 'S'))
+                if actual in ('R', 'S', 'r', 's') and actual != wanted:
+                    mismatch_idx = i
+                    break
+            if mismatch_idx is None:
+                break
+            _flip_tetrahedral_tag(mol.GetAtomWithIdx(mismatch_idx))
+
         return mol.GetMol()
     except Exception as e:
         return None
@@ -528,7 +608,7 @@ def MolFromSCRIPT(script_string: str) -> Optional[Any]:
 
 
 def _tetrahedral_marker_spans(script_string: str) -> List[Tuple[int, int]]:
-    """Return spans for bracket-local tetrahedral @/@@ markers."""
+    """Return spans for tetrahedral and directional double-bond markers."""
     spans: List[Tuple[int, int]] = []
     in_bracket = False
     i = 0
@@ -548,9 +628,17 @@ def _tetrahedral_marker_spans(script_string: str) -> List[Tuple[int, int]]:
                 spans.append((i, i + 2))
                 i += 2
                 continue
+            if i + 1 < len(script_string) and script_string[i + 1] in "RSrs":
+                # Absolute tetrahedral markers can still be inverted when
+                # toolkit CIP labeling exposes a local parity mismatch.
+                spans.append((i, i + 2))
+                i += 2
+                continue
             # Leave extended stereochemistry markers such as @SP, @OH, @AX alone.
             if i + 1 >= len(script_string) or not script_string[i + 1].isalpha():
                 spans.append((i, i + 1))
+        elif not in_bracket and ch in "/\\":
+            spans.append((i, i + 1))
         i += 1
 
     return spans
@@ -563,7 +651,13 @@ def _flip_tetrahedral_markers(script_string: str, spans: List[Tuple[int, int]], 
         parts.append(script_string[cursor:start])
         marker = script_string[start:end]
         if mask & (1 << bit):
-            parts.append("@" if marker == "@@" else "@@")
+            inverse = {
+                "@": "@@", "@@": "@",
+                "@R": "@S", "@S": "@R",
+                "@r": "@s", "@s": "@r",
+                "/": "\\", "\\": "/",
+            }
+            parts.append(inverse[marker])
         else:
             parts.append(marker)
         cursor = end
@@ -572,8 +666,8 @@ def _flip_tetrahedral_markers(script_string: str, spans: List[Tuple[int, int]], 
 
 
 def _repair_tetrahedral_roundtrip(script_string: str, rd_mol) -> str:
-    """Correct emitted @/@@ markers when the topology round-trips but stereo parity does not."""
-    if "@" not in script_string or "&" not in script_string:
+    """Correct local tetrahedral or E/Z markers when round-trip stereo differs."""
+    if not any(ch in script_string for ch in "@/\\"):
         return script_string
 
     try:
@@ -586,17 +680,82 @@ def _repair_tetrahedral_roundtrip(script_string: str, rd_mol) -> str:
         return script_string
 
     spans = _tetrahedral_marker_spans(script_string)
-    if not spans or len(spans) > 12:
+    if not spans or len(spans) > 16:
         return script_string
 
-    # Try low-Hamming-distance repairs first; current failures are local bridgehead
-    # parity inversions, so this usually terminates after one or two flips.
-    masks = range(1, 1 << len(spans))
-    for mask in sorted(masks, key=lambda m: (m.bit_count(), m)):
+    # Large polycyclic molecules can have several correlated parity errors,
+    # beyond the bounded brute-force search below. When every serialized
+    # marker is tetrahedral, use an achiral graph mapping to identify exactly
+    # which local neighbor orderings disagree with the reference.
+    chiral_atoms = [a.GetIdx() for a in mol2.GetAtoms()
+                    if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED]
+    if (len(spans) == len(chiral_atoms)
+            and all(script_string[a:b].startswith("@") for a, b in spans)):
+        try:
+            mapping = rd_mol.GetSubstructMatch(mol2, useChirality=False)
+            if mapping:
+                def permutation_is_odd(source_order, decoded_order):
+                    positions = {atom: i for i, atom in enumerate(source_order)}
+                    permutation = [positions[atom] for atom in decoded_order]
+                    return sum(permutation[i] > permutation[j]
+                               for i in range(len(permutation))
+                               for j in range(i + 1, len(permutation))) % 2
+
+                mask = 0
+                for bit, decoded_idx in enumerate(chiral_atoms):
+                    decoded_atom = mol2.GetAtomWithIdx(decoded_idx)
+                    source_idx = mapping[decoded_idx]
+                    source_atom = rd_mol.GetAtomWithIdx(source_idx)
+                    source_order = [n.GetIdx() for n in source_atom.GetNeighbors()]
+                    decoded_order = [mapping[n.GetIdx()]
+                                     for n in decoded_atom.GetNeighbors()]
+                    if source_atom.GetTotalNumHs() and len(source_order) == 3:
+                        source_order.insert(0, -1)
+                    if decoded_atom.GetTotalNumHs() and len(decoded_order) == 3:
+                        decoded_order.insert(0, -1)
+                    same_local_parity = (
+                        source_atom.GetChiralTag() == decoded_atom.GetChiralTag()
+                    ) != permutation_is_odd(source_order, decoded_order)
+                    if not same_local_parity:
+                        mask |= 1 << bit
+                if mask:
+                    candidate = _flip_tetrahedral_markers(script_string, spans, mask)
+                    repaired = MolFromSCRIPT(candidate)
+                    if (repaired is not None
+                            and rdInchi.MolToInchi(repaired) == ref_inchi):
+                        return candidate
+        except Exception:
+            pass
+
+    # Try only low-Hamming-distance repairs. The known failures are local
+    # parity inversions; searching high-distance combinations grows
+    # exponentially and turns a single encode into a long combinatorial job.
+    ordered_masks = [1 << i for i in range(len(spans))]
+    ordered_masks.extend((1 << i) | (1 << j)
+                         for i in range(len(spans))
+                         for j in range(i + 1, len(spans)))
+    max_flips = len(spans) if len(spans) <= 6 else 2
+    if max_flips > 2:
+        ordered_masks.extend(
+            mask for mask in range(1, 1 << len(spans))
+            if 2 < bin(mask).count('1') <= max_flips
+        )
+        ordered_masks.sort(key=lambda mask: (bin(mask).count('1'), mask))
+    for mask in ordered_masks:
+        if bin(mask).count('1') > max_flips:
+            break
         candidate = _flip_tetrahedral_markers(script_string, spans, mask)
         try:
             mol2 = MolFromSCRIPT(candidate)
-            if mol2 is not None and rdInchi.MolToInchi(mol2) == ref_inchi:
+            if mol2 is None:
+                continue
+            # Use RDKit's chirality-aware graph matcher as a cheap filter.
+            # This avoids repeated InChI generation for candidates whose
+            # tetrahedral/double-bond parity cannot match the source.
+            if not (rd_mol.HasSubstructMatch(mol2, useChirality=True)
+                    and mol2.HasSubstructMatch(rd_mol, useChirality=True)):
+                continue
+            if rdInchi.MolToInchi(mol2) == ref_inchi:
                 return candidate
         except Exception:
             continue

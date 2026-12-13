@@ -113,12 +113,14 @@ class GenerativeStateMachine:
                 atom.stereo_type = StereoType.TETRAHEDRAL
                 atom._cip_absolute = True
                 atom._pseudoasymmetric = True
+                atom._cip_pseudoasymmetric = True
                 atom._cip_bit = 0  # r
             elif chiral == '@s':
                 atom._initial_tag = 1
                 atom.stereo_type = StereoType.TETRAHEDRAL
                 atom._cip_absolute = True
                 atom._pseudoasymmetric = True
+                atom._cip_pseudoasymmetric = True
                 atom._cip_bit = 1  # s
             elif chiral in ('@PL1', '@PL2'):
                 # Sthana (place): planar chirality for metallocenes.
@@ -270,6 +272,8 @@ class GenerativeStateMachine:
         is_arom_request = (order == 4)
         
         if existing_bond:
+            if bond_dir:
+                existing_bond.bond_dir = bond_dir
             # Upgrade logic
             current_order = 1
             cur_v = 1.0
@@ -412,7 +416,7 @@ class GenerativeStateMachine:
                 bond.is_rc = True
 
     def add_v2_ring(self, ring_size: int, is_resonant: bool, bond_order: int = -1,
-                     bond_class: str = ""):
+                    bond_class: str = "", bond_dir: int = 0):
         """Close a V2 ring setting aromatic/resonant flags automatically over the topological cycle."""
         if self.current_atom_idx is None: return
         if ring_size < 3: return # Invalid ring size
@@ -437,27 +441,33 @@ class GenerativeStateMachine:
         # four-membered B-H-B-H ring, which cannot be expressed as a
         # linear chain alone.
         if bond_class == "bridge":
-            self.add_bond(self.current_atom_idx, target_idx, 1, bond_class="bridge")
+            self.add_bond(self.current_atom_idx, target_idx, 1, bond_dir=bond_dir,
+                          bond_class="bridge")
         else:
             bo = 4 if (is_resonant or bond_order == 4) else (1 if bond_order == -1 else bond_order)
-            self.add_bond(self.current_atom_idx, target_idx, bo, bond_class=bond_class)
+            self.add_bond(self.current_atom_idx, target_idx, bo, bond_dir=bond_dir,
+                          bond_class=bond_class)
 
         bond = self.mol.get_bond(self.current_atom_idx, target_idx)
         if bond:
             bond.is_rc = True
 
-        # If resonant, walk back on the DFS path and mark atoms and intermediate bonds as aromatic
+        # If resonant, infer an aromatic path only for compact legacy notation.
         if is_resonant:
             # Mark the actual graph path that existed before the closure.
             # The emitted atom interval may contain branches that are not in
             # this aromatic ring.
             path = aromatic_path or [target_idx, self.current_atom_idx]
-            # Mark all bonds in the aromatic ring with BondType.AROMATIC (= 4).
-            # Atom-level is_aromatic flags have been removed; bond_type is the
-            # single source of truth for aromaticity.
-            for u, v in zip(path, path[1:]):
-                b = self.mol.get_bond(u, v)
-                if b:
+            path_bonds = [self.mol.get_bond(u, v)
+                          for u, v in zip(path, path[1:])]
+            # Canonical SCRIPT spells every aromatic tree edge with `:`. Only
+            # infer aromaticity over the whole path for compact forms whose
+            # path has no explicit aromatic edges. In fused/bridged systems a
+            # shortest path may include an exocyclic E/Z reference bond, so
+            # preserve mixed explicit aromatic/non-aromatic paths as written.
+            if path_bonds and all(b is not None and b.bond_type != 4
+                                  for b in path_bonds):
+                for b in path_bonds:
                     b.bond_type = 4
 
     def _get_v2_ring_target(self, atom_idx: int, ring_size: int) -> Optional[int]:
@@ -579,6 +589,23 @@ class GenerativeStateMachine:
             return TRANSITION_METAL_MAX_VALENCE
         
         base = DEFAULT_VALENCE.get(symbol, 4)
+
+        # Tetra-coordinate borate anions ([B-]) are a common main-group
+        # exception to the simple base + charge rule below: B- has four
+        # covalent neighbors in boronic acid/boronate ring systems.
+        if (symbol == 'B' and getattr(atom, 'formal_charge', 0) == -1
+                and self.is_bracket.get(atom_idx, False)):
+            return 4
+
+        # Hexafluorophosphate and hexafluoroaluminate are common ionic
+        # fragments. Their bracketed anions use six single bonds even though
+        # a simple charge-adjusted covalent valence would reject them.
+        charge = getattr(atom, 'formal_charge', 0)
+        if self.is_bracket.get(atom_idx, False):
+            if symbol == 'P' and charge == -1:
+                return 6
+            if symbol == 'Al' and charge == -3:
+                return 6
         
         # [V4.3] N, B, C can be hypervalent (4-coordinate) when:
         #   - In brackets (explicit notation), AND

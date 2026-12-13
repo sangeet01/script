@@ -833,6 +833,8 @@ class SCRIPTInterpreter(Interpreter):
         if t_type == 'DOUBLE_BOND': order = 2
         elif t_type == 'TRIPLE_BOND': order = 3
         elif t_type == 'AROMATIC_BOND': order = 4
+        elif t_type == 'AROMATIC_UP': order = 4; direction = 3
+        elif t_type == 'AROMATIC_DOWN': order = 4; direction = 4
         elif t_type == 'EXPLICIT_MOBILE': order = 1; bond_class = 'tautomeric'
         elif t_type == 'UP_BOND': direction = 3
         elif t_type == 'DOWN_BOND': direction = 4
@@ -1499,11 +1501,13 @@ class SCRIPTInterpreter(Interpreter):
             if is_bridge:
                 self.state.add_v2_ring(ring_size, is_resonant=False,
                                        bond_order=self._next_bond_order,
-                                       bond_class="bridge")
+                                       bond_class="bridge",
+                                       bond_dir=self._next_bond_dir)
             else:
                 self.state.add_v2_ring(ring_size, is_resonant,
                                        bond_order=self._next_bond_order,
-                                       bond_class=self._next_bond_class)
+                                       bond_class=self._next_bond_class,
+                                       bond_dir=self._next_bond_dir)
             return
 
         # Look for named ring or digits (Legacy)
@@ -1540,13 +1544,13 @@ class SCRIPTParser:
         self.parser = Lark(grammar_content, start='start', parser='lalr')
         self.interpreter = SCRIPTInterpreter()
     
-    def parse(self, script_string: str) -> Dict[str, Any]:
+    def parse(self, script_string: str, _skip_validation: bool = False) -> Dict[str, Any]:
         import re as _re
         from .mol import Reaction, CoreMolecule
         from .validator import SCRIPTValidator
 
         # 1. Pre-validation (grounds the probabilistic generator)
-        if not SCRIPTValidator().is_valid(script_string):
+        if not _skip_validation and not SCRIPTValidator().is_valid(script_string):
             return {
                 "success": False,
                 "molecule": None,
