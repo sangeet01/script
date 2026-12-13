@@ -480,7 +480,10 @@ class SCRIPTCanonicalizer:
                         else:
                             anubandha = ":" if is_arom else "-"
                         bond_sym = self._bond_symbol(mol.bonds[bond_idx], nbr_idx, mol, ranks)
-                        if is_bridge or (is_arom and mol.bonds[bond_idx].bond_dir == 0):
+                        # Preserve an aromatic closure bond's E/Z direction.
+                        # For ordinary aromatic closures, the : suffix is
+                        # redundant and is omitted.
+                        if (is_arom and not getattr(mol.bonds[bond_idx], 'bond_dir', 0)) or is_bridge:
                             bond_sym = "" # redundant for &6: and &6<>
                         ring_closures.append((topo_size, f"{bond_sym}&{topo_size}{anubandha}", nbr_idx))
                     else:
@@ -671,6 +674,14 @@ class SCRIPTCanonicalizer:
 
     def _bond_symbol(self, bond, to_atom_idx, mol, ranks=None):
         bt = bond.bond_type
+        # Aromatic bonds can carry an E/Z direction.  Emit slash-first
+        # /: or \: forms so the ring-closure anubandha remains unambiguous.
+        bond_dir = getattr(bond, 'bond_dir', 0)
+        if bt == BondType.AROMATIC and bond_dir:
+            is_reverse = (bond.begin_atom_idx == to_atom_idx)
+            if bond_dir in (1, 3):
+                return '\\:' if is_reverse else '/:'
+            return '/:' if is_reverse else '\\:'
         # Typed bonds
         if bt == BondType.DOUBLE:     base = '='
         elif bt == BondType.TRIPLE:   base = '#'

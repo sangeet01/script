@@ -455,6 +455,11 @@ class GenerativeStateMachine:
 
         # If resonant, infer an aromatic path only for compact legacy notation.
         if is_resonant:
+            # For compact 5/6-membered aromatic notation, preserve the
+            # historical whole-cycle inference.  Larger ring closures only
+            # type the closure bond itself.
+            if ring_size not in (5, 6):
+                return
             # Mark the actual graph path that existed before the closure.
             # The emitted atom interval may contain branches that are not in
             # this aromatic ring.
@@ -591,22 +596,17 @@ class GenerativeStateMachine:
         
         base = DEFAULT_VALENCE.get(symbol, 4)
 
-        # Tetra-coordinate borate anions ([B-]) are a common main-group
-        # exception to the simple base + charge rule below: B- has four
-        # covalent neighbors in boronic acid/boronate ring systems.
-        if (symbol == 'B' and getattr(atom, 'formal_charge', 0) == -1
-                and self.is_bracket.get(atom_idx, False)):
-            return 4
-
-        # Hexafluorophosphate and hexafluoroaluminate are common ionic
-        # fragments. Their bracketed anions use six single bonds even though
-        # a simple charge-adjusted covalent valence would reject them.
         charge = getattr(atom, 'formal_charge', 0)
-        if self.is_bracket.get(atom_idx, False):
-            if symbol == 'P' and charge == -1:
-                return 6
-            if symbol == 'Al' and charge == -3:
-                return 6
+
+        # Group-13 (B, Al, Ga, In, Tl): negative charge permits one extra
+        # covalent valence in borates and related electron-deficient ions.
+        if symbol in ('B', 'Al', 'Ga', 'In', 'Tl') and charge != 0:
+            return max(1, base - charge)
+
+        # Anionic hexacoordinate group-15 centres: PF6-, AsF6-, SbF6-,
+        # and related fragments require six bonds.
+        if symbol in ('P', 'As', 'Sb', 'Bi') and charge < 0:
+            return max(6, base - charge, HYPERVALENT_MAX.get(symbol, base))
         
         # [V4.3] N, B, C can be hypervalent (4-coordinate) when:
         #   - In brackets (explicit notation), AND

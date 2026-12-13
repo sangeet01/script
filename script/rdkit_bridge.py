@@ -43,6 +43,19 @@ def _dot(u, v):
     return u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
 
 
+def _terminal_two_distinct(core: CoreMolecule, terminal_idx: int, axis_idx: int) -> bool:
+    """Return whether an allene terminal has two distinguishable groups."""
+    groups = []
+    for nbr_idx, _ in core.adj.get(terminal_idx, []):
+        if nbr_idx != axis_idx:
+            atom = core.atoms[nbr_idx]
+            groups.append(('atom', atom.atomic_num, atom.isotope))
+    terminal = core.atoms[terminal_idx]
+    if getattr(terminal, 'implicit_hs', 0) > 0:
+        groups.append(('H', 1, 0))
+    return len(set(groups)) >= 2
+
+
 def _assign_rdkit_cip_labels(mol) -> None:
     """Populate absolute R/S labels when the RDKit CIP labeler is available."""
     try:
@@ -87,8 +100,6 @@ def _resolve_allene_stereo(core: CoreMolecule, rd_mol) -> None:
     for i, atom in enumerate(core.atoms):
         if not getattr(atom, "_is_allene_centre", False):
             continue
-        if atom.coords is None:
-            continue
 
         # Collect the two double-bond neighbours (terminal atoms C1 and C2)
         terminals = []
@@ -99,6 +110,18 @@ def _resolve_allene_stereo(core: CoreMolecule, rd_mol) -> None:
         if len(terminals) != 2:
             continue
         t1, t2 = terminals
+
+        # A cumulated axis is stereogenic only if both terminals present
+        # distinct substituent groups.  Suppress false axes such as N=C=S.
+        if not (_terminal_two_distinct(core, t1, i)
+                and _terminal_two_distinct(core, t2, i)):
+            core.chiral_centers.pop(i, None)
+            refs = getattr(core, "_chiral_ref_nbrs", {})
+            refs.pop(i, None)
+            continue
+
+        if atom.coords is None:
+            continue
 
         # Pick one substituent on each terminal that is NOT the sp-centre itself
         def _pick_sub(terminal_idx, axis_idx):
@@ -129,79 +152,22 @@ def _resolve_allene_stereo(core: CoreMolecule, rd_mol) -> None:
 
 
 def _reconcile_stereochemistry_cip(core: CoreMolecule, rd_mol):
-    """CIP-based stereochemistry reconciliation using SCRIPT's own CIP engine.
-
-    SCRIPT is RDKit-free. The core engine (parser, canonicalizer, CIP) does not
-    depend on RDKit. RDKit is used here ONLY to read the chiral tag from the
-    input molecule — the R/S assignment itself is computed by SCRIPT's own
-    compute_cip_priorities, which is the ground truth.
-
-    Sthiti form: store the CIP-absolute R/S bit as _cip_bit + _cip_absolute=True.
-    The canonicalizer then emits @R/@S (frame-independent) instead of @/@@
-    (DFS-relative). This eliminates the encoder/decoder reference-frame mismatch
-    for bridgehead and fused-ring atoms.
-
-    Sanskrit: Sthiti (stable form) — the bit is the underlying truth (SCRIPT CIP R/S),
-    not the contextual junction form (DFS-relative).
-    """
+    """Store RDKit-assigned absolute CIP labels as _cip_absolute stereochemistry."""
     has_any_stereo = False
-    _assign_rdkit_cip_labels(rd_mol)
-
     for i, atom in enumerate(core.atoms):
-        if not hasattr(atom, "_rdkit_chiral_tag") or atom._rdkit_chiral_tag == 0:
-            continue
-
-        has_any_stereo = True
-
-        # Get RDKit neighbor order (RDKit is used ONLY for reading the
-        # chiral tag and neighbor order — NOT for CIP computation).
         rd_atom = rd_mol.GetAtomWithIdx(i)
-        rdkit_neighbors = [n.GetIdx() for n in rd_atom.GetNeighbors()]
-        if (atom.implicit_hs or 0) > 0:
-            rdkit_neighbors.append(-1)
-
-        # RDKit stores the chiral tag on a three-coordinate sulfoxonium (and
-        # related lone-pair stereocentres) without an explicit fourth atom.
-        # SCRIPT's CIP/parity model represents that fourth position as a
-        # lowest-priority ghost neighbor, so include it before reconciling the
-        # tag. Keep this in sync with chiral.py and canonical.py.
-        lone_pair_elements = {'S', 'N', 'P', 'Se', 'Te', 'As', 'Sb'}
-        if (atom.symbol in lone_pair_elements
-                and len(rdkit_neighbors) == 3
-                and atom.implicit_hs == 0):
-            rdkit_neighbors.insert(0, -2)
-
-        if len(rdkit_neighbors) != 4:
+        if not rd_atom.HasProp('_CIPCode'):
             continue
-
-        # Compute CIP priorities using SCRIPT's own engine (RDKit-free).
-        # This is the ground truth — no RDKit CIP dependency.
-        cip_order = compute_cip_priorities(core, i)
-        if len(cip_order) != 4:
-            continue
-
-        # Use a standard absolute label where RDKit can assign one. The local
-        # SCRIPT CIP engine remains the fallback, especially for pseudo-
-        # asymmetric r/s centers whose descriptors are relative.
-        cip_label = rd_atom.GetProp('_CIPCode') if rd_atom.HasProp('_CIPCode') else ''
-        if cip_label in ('R', 'S', 'r', 's'):
-            cip_bit = 0 if cip_label in ('R', 'r') else 1
-            if cip_label.islower():
-                atom._cip_pseudoasymmetric = True
-                atom._pseudoasymmetric = True
-        else:
-            rdkit_bit = 0 if atom._rdkit_chiral_tag == 2 else 1
-            parity_rdkit = permutation_parity(rdkit_neighbors, cip_order)
-            cip_bit = rdkit_bit ^ parity_rdkit
-
-        # Sthiti: store CIP-absolute bit. The canonicalizer emits @R/@S
-        # (frame-independent). The decoder uses this bit directly with
-        # SCRIPT's CIP to reconstruct the correct RDKit tag.
+        code = rd_atom.GetProp('_CIPCode')
+        atom._cip_bit = 0 if code.upper() == 'R' else 1
+        atom._pseudoasymmetric = code in ('r', 's')
         atom._cip_absolute = True
-        atom._cip_bit = cip_bit
-        core.chiral_centers[i] = cip_bit
+        if not getattr(atom, '_initial_tag', 0):
+            atom._initial_tag = 2
+        core.chiral_centers[i] = atom._cip_bit
         core._chiral_ref_nbrs = getattr(core, "_chiral_ref_nbrs", {})
-        core._chiral_ref_nbrs[i] = cip_order
+        core._chiral_ref_nbrs[i] = compute_cip_priorities(core, i)
+        has_any_stereo = True
 
     # Mark that this molecule has CIP-based stereochemistry
     if has_any_stereo:
@@ -225,6 +191,11 @@ def from_rdkit(rd_mol) -> CoreMolecule:
     # 1. Kekulization & Cleanup (Removed to support aromaticity natively)
     mol = Chem.Mol(rd_mol)
     Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+    try:
+        from rdkit.Chem import rdCIPLabeler
+        rdCIPLabeler.AssignCIPLabels(mol)
+    except Exception:
+        pass
     Chem.SetDoubleBondNeighborDirections(mol)
 
     # 2. Generate 3D coordinates for geometry-based stereochemistry
@@ -270,13 +241,9 @@ def from_rdkit(rd_mol) -> CoreMolecule:
         else:
             core_atom._rdkit_chiral_tag = 0
 
-        # Detect allene centre: sp-carbon with exactly 2 double bonds
+        # Detect a true carbon cumulene/allene axis.
         dbl_count = sum(1 for b in atom.GetBonds()
                         if b.GetBondType() == Chem.BondType.DOUBLE)
-        # Axial @AX handling applies to cumulene/allene central carbons.
-        # Sulfoximine/sulfoxide sulfur atoms can also have two double bonds,
-        # but their tetrahedral sulfur configuration must go through the CIP
-        # path rather than geometry-based allene handling.
         if atom.GetAtomicNum() == 6 and dbl_count == 2:
             core_atom.stereo_type = StereoType.ATROPISOMER  # @AX
             core_atom._is_allene_centre = True
@@ -358,8 +325,10 @@ def _preserve_ez_across_sanitization(mol: Chem.RWMol) -> None:
     if not has_dir_bonds:
         return
     try:
-        Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
-        Chem.SetDoubleBondNeighborDirections(mol)
+        # Preserve directional bonds and ring stereocentres while building
+        # the molecule in RDKit; cleanIt=True can strip tags before verify.
+        Chem.AssignStereochemistry(mol, cleanIt=False, force=True)
+        Chem.SetBondStereoFromDirections(mol)
     except Exception:
         pass
 
@@ -410,8 +379,8 @@ def CoreToRDKit(core_mol: CoreMolecule) -> Optional[Any]:
                 is_non_organic = getattr(atom_data, "symbol", "") not in _ORGANIC_SUBSET
                 imp_hs = atom_data.implicit_hs
 
-                if imp_hs is not None and imp_hs > 0:
-                    atom.SetNumExplicitHs(imp_hs)
+                if imp_hs is not None:
+                    atom.SetNumExplicitHs(int(imp_hs))
                     atom.SetNoImplicit(True)
                 elif is_bracket or (is_non_organic and (imp_hs is None or imp_hs == 0)):
                     atom.SetNumExplicitHs(0)
@@ -517,8 +486,8 @@ def CoreToRDKit(core_mol: CoreMolecule) -> Optional[Any]:
                 except AttributeError:
                     pass
 
-        Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
-        Chem.SetDoubleBondNeighborDirections(mol)
+        Chem.AssignStereochemistry(mol, cleanIt=False, force=True)
+        Chem.SetBondStereoFromDirections(mol)
 
         # Sanitization with kekulization handling.
         # SCRIPT stores aromatic bonds as type 4 (AROMATIC). Some fused ring
@@ -611,6 +580,29 @@ def CoreToRDKit(core_mol: CoreMolecule) -> Optional[Any]:
         return None
 
 
+def _canonical_normalization(mol):
+    """Round-trip through canonical SMILES to stabilize symmetric atom order."""
+    if mol is None:
+        return mol
+    safe_types = {
+        Chem.BondType.SINGLE, Chem.BondType.DOUBLE,
+        Chem.BondType.TRIPLE, Chem.BondType.AROMATIC,
+    }
+    try:
+        if any(b.GetBondType() not in safe_types for b in mol.GetBonds()):
+            return mol
+        smiles = Chem.MolToSmiles(mol)
+        normalized = Chem.MolFromSmiles(smiles) if smiles else None
+        if normalized is None:
+            return mol
+        if (normalized.GetNumAtoms() != mol.GetNumAtoms()
+                or normalized.GetNumBonds() != mol.GetNumBonds()):
+            return mol
+        return normalized
+    except Exception:
+        return mol
+
+
 def MolFromSCRIPT(script_string: str) -> Optional[Any]:
     """Helper for testing: SCRIPT string -> RDKit Mol."""
     parser = SCRIPTParser()
@@ -623,7 +615,7 @@ def MolFromSCRIPT(script_string: str) -> Optional[Any]:
         if len(molecule) == 0:
             return None
         if len(molecule) == 1:
-            return CoreToRDKit(molecule[0])
+            return _canonical_normalization(CoreToRDKit(molecule[0]))
         frags = []
         for core_frag in molecule:
             frag_mol = CoreToRDKit(core_frag)
@@ -633,8 +625,8 @@ def MolFromSCRIPT(script_string: str) -> Optional[Any]:
         combined = frags[0]
         for frag in frags[1:]:
             combined = Chem.CombineMols(combined, frag)
-        return combined
-    return CoreToRDKit(molecule)
+        return _canonical_normalization(combined)
+    return _canonical_normalization(CoreToRDKit(molecule))
 
 
 def _tetrahedral_marker_spans(script_string: str) -> List[Tuple[int, int]]:

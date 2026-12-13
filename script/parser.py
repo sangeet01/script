@@ -1544,13 +1544,15 @@ class SCRIPTParser:
         self.parser = Lark(grammar_content, start='start', parser='lalr')
         self.interpreter = SCRIPTInterpreter()
     
-    def parse(self, script_string: str, _skip_validation: bool = False) -> Dict[str, Any]:
+    def parse(self, script_string: str, _skip_prevalidation: bool = False) -> Dict[str, Any]:
         import re as _re
         from .mol import Reaction, CoreMolecule
         from .validator import SCRIPTValidator
 
-        # 1. Pre-validation (grounds the probabilistic generator)
-        if not _skip_validation and not SCRIPTValidator().is_valid(script_string):
+        # 1. Pre-validation.  Use only the validator's acyclic fast checks;
+        #    structural validation is this parse itself.  This prevents
+        #    parser <-> validator recursion.
+        if not _skip_prevalidation and not SCRIPTValidator().fast_checks(script_string):
             return {
                 "success": False,
                 "molecule": None,

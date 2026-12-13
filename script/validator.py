@@ -26,8 +26,8 @@ class SCRIPTValidator:
     # Public API
     # ------------------------------------------------------------------
 
-    def is_valid(self, script_string: str) -> bool:
-        """Return True if *script_string* is a valid SCRIPT expression."""
+    def fast_checks(self, script_string: str) -> bool:
+        """Run cheap O(n) text checks without constructing or invoking a parser."""
         if not script_string or not script_string.strip():
             return False
 
@@ -43,7 +43,12 @@ class SCRIPTValidator:
         if not self._check_peptide_codes(script_string):
             return False
 
-        # 4. Full structural parse (authoritative)
+        return True
+
+    def is_valid(self, script_string: str) -> bool:
+        """Return True if *script_string* is structurally valid."""
+        if not self.fast_checks(script_string):
+            return False
         return self._parse_ok(script_string)
 
     # ------------------------------------------------------------------
@@ -57,7 +62,7 @@ class SCRIPTValidator:
             # SCRIPTParser.parse normally invokes this validator before it
             # builds the molecule. Skip that outer validation here to avoid
             # Validator -> Parser -> Validator recursion.
-            result = parser.parse(script_string, _skip_validation=True)
+            result = parser.parse(script_string, _skip_prevalidation=True)
             return bool(result.get("success", False))
         except Exception:
             return False
