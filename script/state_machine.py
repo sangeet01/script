@@ -19,6 +19,7 @@ DEFAULT_VALENCE = {
 # The _get_max_valence method checks charge to allow this.
 HYPERVALENT_MAX = {
     "P": 5, "S": 6, "Cl": 7, "Br": 7, "I": 7, "Xe": 8, "As": 5, "Se": 6,
+    "Sb": 6, "Te": 6, "B": 4, "Al": 6, "Ga": 6, "In": 6,
     # N, B, C: only hypervalent when charged (see _get_max_valence)
 }
 
@@ -616,6 +617,8 @@ class GenerativeStateMachine:
             charge = getattr(atom, 'formal_charge', 0)
             if charge > 0:  # positively charged → allow hypervalent
                 return base + charge
+            if charge < 0 and symbol == 'B':
+                return min(4, base - charge) # # [BH4-], [BF4-], BODIPY [B-] -> 4
         
         # Formal charge shifts available valence:
         # [N+] has valence 4, [N-] has valence 2, [O+] has valence 3, etc.
