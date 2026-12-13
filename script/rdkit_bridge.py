@@ -310,6 +310,29 @@ def _get_script_neighbor_order(mol, atom_idx):
     return order
 
 
+def _script_parity_tag(core_mol, rd_mol, atom_data, atom_idx, tag):
+    """Reconstruct an RDKit chiral tag from the SCRIPT-relative marker and neighbor order."""
+    script_order = _get_script_neighbor_order(core_mol, atom_idx)
+    rdkit_order = [n.GetIdx() for n in rd_mol.GetAtomWithIdx(atom_idx).GetNeighbors()]
+    if (atom_data.implicit_hs or 0) > 0:
+        rdkit_order.append(-1)
+
+    lone_pair_elements = {'S', 'N', 'P', 'Se', 'Te', 'As', 'Sb'}
+    if (atom_data.symbol in lone_pair_elements
+            and len(script_order) == 3
+            and len(rdkit_order) == 3
+            and (atom_data.implicit_hs or 0) == 0):
+        script_order.insert(0, -2)
+        rdkit_order.insert(0, -2)
+
+    if len(script_order) == 4 and len(rdkit_order) == 4:
+        stored_bit = 0 if tag == 2 else 1
+        parity = permutation_parity(script_order, rdkit_order)
+        target_bit = stored_bit ^ parity
+        return Chem.ChiralType(2 if target_bit == 0 else 1)
+    return Chem.ChiralType(tag)
+
+
 def _preserve_ez_across_sanitization(mol: Chem.RWMol) -> None:
     """Resolve and preserve E/Z double-bond stereochemistry from directional bonds.
 
@@ -416,6 +439,7 @@ def CoreToRDKit(core_mol: CoreMolecule) -> Optional[Any]:
 
         # Wire tetrahedral stereo (done before sanitization so chiral tags
         # are present when RDKit runs AssignStereochemistry)
+        cip_absolute_atoms = []
         for i, atom_data in enumerate(core_mol.atoms):
             stereo_t = getattr(atom_data, "stereo_type", StereoType.NONE)
             tag = getattr(atom_data, "_initial_tag", 0)
@@ -424,29 +448,20 @@ def CoreToRDKit(core_mol: CoreMolecule) -> Optional[Any]:
             if stereo_t in (StereoType.NONE, StereoType.TETRAHEDRAL) and tag > 0:
                 rd_atom = mol.GetAtomWithIdx(i)
 
-                # Path A (Sthiti): if the atom has a CIP-absolute bit (from
-                # @R/@S notation or from _reconcile_stereochemistry_cip),
-                # convert it to the correct RDKit chiral tag using SCRIPT's
-                # own CIP engine. No RDKit CIP dependency — SCRIPT is the
-                # ground truth.
+                # Path A (Sthiti): seed absolute @R/@S centres from the
+                # SCRIPT-relative marker first.  This remains correct even
+                # when RDKit's CIP labeler cannot label a symmetric cage.
                 if getattr(atom_data, "_cip_absolute", False):
                     cip_bit = getattr(atom_data, "_cip_bit", 0)
-                    cip_order = compute_cip_priorities(core_mol, i)
-
-                    rdkit_order = [n.GetIdx() for n in rd_atom.GetNeighbors()]
-                    if imp_hs > 0:
-                        rdkit_order.append(-1)
-                    if (atom_data.symbol in {'S', 'N', 'P', 'Se', 'Te', 'As', 'Sb'}
-                            and len(rdkit_order) == 3
-                            and atom_data.implicit_hs == 0):
-                        rdkit_order.insert(0, -2)
-                    if len(cip_order) == 4 and len(rdkit_order) == 4:
-                        p = permutation_parity(cip_order, rdkit_order)
-                        target_bit = cip_bit ^ p
-                        final_tag = 2 if target_bit == 0 else 1
-                        rd_atom.SetChiralTag(Chem.ChiralType(final_tag))
+                    pseudo = getattr(atom_data, "_pseudoasymmetric", False)
+                    if pseudo or getattr(atom_data, "_cip_pseudoasymmetric", False):
+                        desired = 'r' if cip_bit == 0 else 's'
                     else:
-                        rd_atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+                        desired = 'R' if cip_bit == 0 else 'S'
+                    cip_absolute_atoms.append((i, desired))
+                    rd_atom.SetChiralTag(
+                        _script_parity_tag(core_mol, mol, atom_data, i, tag)
+                    )
                 else:
                     # Path B (legacy DFS-relative): use _initial_tag with
                     # permutation parity from script_order to rdkit_order.
@@ -542,38 +557,144 @@ def CoreToRDKit(core_mol: CoreMolecule) -> Optional[Any]:
             if rad:
                 mol.GetAtomWithIdx(i).SetNumRadicalElectrons(rad)
 
-        # Recheck explicit absolute R/S tags against RDKit after sanitization.
-        # This compensates for the SCRIPT CIP fallback on fused and bridged
-        # stereocenters while leaving relative pseudoasymmetric r/s markers to
-        # their dedicated handling.
-        cip_centers = [
-            i for i, atom_data in enumerate(core_mol.atoms)
-            if getattr(atom_data, '_cip_absolute', False)
-        ]
-        seen_tag_orders = set()
-        for _ in range(2 * len(cip_centers) + 1):
-            _assign_rdkit_cip_labels(mol)
-            tag_order = tuple(int(mol.GetAtomWithIdx(i).GetChiralTag())
-                              for i in cip_centers)
-            if tag_order in seen_tag_orders:
-                break
-            seen_tag_orders.add(tag_order)
+        # Verify and resolve absolute CIP centres after sanitization.
+        # Coupled centres require component-wise exact searching because
+        # flipping one centre can change the CIP codes of neighbouring centres.
+        import time as _time
+        started = _time.time()
 
-            mismatch_idx = None
-            for i in cip_centers:
-                atom_data = core_mol.atoms[i]
-                rd_atom = mol.GetAtomWithIdx(i)
-                actual = rd_atom.GetProp('_CIPCode') if rd_atom.HasProp('_CIPCode') else ''
-                bit = getattr(atom_data, '_cip_bit', 0)
-                pseudo = getattr(atom_data, '_cip_pseudoasymmetric', False)
-                wanted = (('r' if bit == 0 else 's') if pseudo
-                          else ('R' if bit == 0 else 'S'))
-                if actual in ('R', 'S', 'r', 's') and actual != wanted:
-                    mismatch_idx = i
+        if cip_absolute_atoms:
+            desired_map = dict(cip_absolute_atoms)
+            flippable = list(desired_map)
+
+            def _flip(atom_idx):
+                atom = mol.GetAtomWithIdx(atom_idx)
+                if atom.GetChiralTag() == Chem.ChiralType.CHI_TETRAHEDRAL_CCW:
+                    atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+                else:
+                    atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+
+            def _labels():
+                try:
+                    from rdkit.Chem import rdCIPLabeler
+                    rdCIPLabeler.AssignCIPLabels(mol)
+                except Exception:
+                    try:
+                        Chem.AssignStereochemistry(mol, cleanIt=False, force=True)
+                    except Exception:
+                        pass
+                labels = {}
+                for atom_idx in desired_map:
+                    atom = mol.GetAtomWithIdx(atom_idx)
+                    labels[atom_idx] = (
+                        atom.GetProp('_CIPCode')
+                        if atom.HasProp('_CIPCode') else None
+                    )
+                return labels
+
+            def mismatch_count(labels, exact=False):
+                if exact:
+                    return sum(labels.get(i) != desired for i, desired in desired_map.items())
+                return sum(
+                    labels.get(i) is not None and labels[i] != desired
+                    for i, desired in desired_map.items()
+                )
+
+            # Greedy hill climb fixes independent centres cheaply.
+            for _ in range(8):
+                labels = _labels()
+                mismatched = [
+                    i for i, desired in desired_map.items()
+                    if labels.get(i) is not None and labels[i] != desired
+                ]
+                if not mismatched:
                     break
-            if mismatch_idx is None:
-                break
-            _flip_tetrahedral_tag(mol.GetAtomWithIdx(mismatch_idx))
+                base = mismatch_count(labels)
+                improved = False
+                for i in mismatched:
+                    _flip(i)
+                    if mismatch_count(_labels()) < base:
+                        improved = True
+                        break
+                    _flip(i)
+                if not improved:
+                    break
+
+            # Probe coupled components, then exhaustively solve components of size <= 8.
+            labels = _labels()
+            if mismatch_count(labels, exact=True) and _time.time() - started < 30:
+                base_labels = dict(labels)
+                coupling = {i: set() for i in flippable}
+                for i in flippable:
+                    if _time.time() - started > 30:
+                        break
+                    _flip(i)
+                    probed = _labels()
+                    for j in flippable:
+                        if probed.get(j) != base_labels.get(j):
+                            coupling[i].add(j)
+                            coupling[j].add(i)
+                    _flip(i)
+
+                parent = {i: i for i in flippable}
+
+                def find(i):
+                    while parent[i] != i:
+                        parent[i] = parent[parent[i]]
+                        i = parent[i]
+                    return i
+
+                for i in flippable:
+                    for j in coupling[i]:
+                        parent[find(i)] = find(j)
+
+                components = {}
+                for i in flippable:
+                    components.setdefault(find(i), []).append(i)
+
+                for members in components.values():
+                    if all(labels.get(i) == desired_map[i] for i in members):
+                        continue
+                    if len(members) <= 8:
+                        best_score = None
+                        best_mask = 0
+                        for mask in range(1 << len(members)):
+                            for bit, i in enumerate(members):
+                                if mask & (1 << bit):
+                                    _flip(i)
+                            probed = _labels()
+                            score = mismatch_count(probed, exact=True)
+                            if best_score is None or score < best_score:
+                                best_score = score
+                                best_mask = mask
+                            for bit, i in enumerate(members):
+                                if mask & (1 << bit):
+                                    _flip(i)
+
+                        if best_mask:
+                            for bit, i in enumerate(members):
+                                if best_mask & (1 << bit):
+                                    _flip(i)
+                    else:
+                        for _ in range(4):
+                            probed = _labels()
+                            mismatched = [
+                                i for i in members
+                                if probed.get(i) is not None
+                                and probed[i] != desired_map[i]
+                            ]
+                            if not mismatched:
+                                break
+                            base = mismatch_count(probed)
+                            improved = False
+                            for i in mismatched:
+                                _flip(i)
+                                if mismatch_count(_labels()) < base:
+                                    improved = True
+                                    break
+                                _flip(i)
+                            if not improved:
+                                break
 
         return mol.GetMol()
     except Exception:
