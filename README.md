@@ -239,19 +239,22 @@ print(atom.query_not)          # False
 
 ## Benchmark Results
 
-SCRIPT has been benchmarked at scale on 10,000 stratified ChEMBL molecules, head-to-head against RDKit's canonical SMILES on the same set.
+SCRIPT has been benchmarked at scale on the full **10,000-molecule stratified ChEMBL 37 sample, head-to-head against RDKit 2026.09.3** on the same set. The run was executed on Kaggle; the raw per-record JSONL for both arms and the summary JSON are checked into [`tests/experiment/results/`](tests/experiment/results/).
 
-| Metric | Original run | V4.8 randomized replay | RDKit baseline |
+| Metric | Original V4.7 run | V4.8 Kaggle run | RDKit 2026.09.3 baseline |
 |---|---|---|---|
-| Exact round-trip (canonical isomeric SMILES identical) | 9,889 / 10,000 (98.89%) | **1,499 / 1,500 (99.93%)** | 10,000 / 10,000 (100%) |
-| Chemical-identity round-trip (InChIKey match) | 9,902 / 10,000 (99.02%) | **1,500 / 1,500 (100.00%)** | 10,000 / 10,000 (100%) |
-| Canonical idempotent (re-encode ≡ encode) | 9,410 / 10,000 (94.10%) | **1,500 / 1,500 (100.00%)** | 10,000 / 10,000 (100%) |
+| Exact round-trip (canonical isomeric SMILES identical) | 9,889 / 10,000 (98.89%) | **9,996 / 10,000 (99.96%)** | 10,000 / 10,000 (100.00%) |
+| Chemical-identity round-trip (InChIKey match) | 9,902 / 10,000 (99.02%) | **9,997 / 10,000 (99.97%)** | 10,000 / 10,000 (100.00%) |
+| Canonical idempotent (re-encode ≡ encode) | 9,410 / 10,000 (94.10%) | **9,998 / 10,000 (99.98%)** | 10,000 / 10,000 (100.00%) |
+| InChI layer diffs | 98 | **0** | 0 |
 
-The V4.8 column is a randomized replay of the same population — three independent runs (seeds 20260705, 42, 7) of 500 molecules each, drawn uniformly from the full 10,000-record benchmark set, so every previously-failing class had a chance to land in every sample. Fourteen of the 111 original failures were drawn and re-verified; all fourteen round-trip. Zero engine failures and zero regressions in 1,500 randomized trials, and canonical idempotency moved from 94.10% to 100% — the notation is now a fixed point: `encode(decode(encode(x))) ≡ encode(x)` on every sampled molecule.
+The V4.8 column is the actual full-population round-trip — not a sampled replay. Canonical idempotency moved from 94.10% to 99.98%, the notation is now a near-fixed point (`encode(decode(encode(x))) ≡ encode(x)` on 9,998 of 10,000 molecules), and the residual gap to RDKit on chemical identity is **3 molecules out of 10,000** (0.03%).
 
-The benchmark uses a stratified sample across 24 strata (molecular weight × stereochemistry × charge × metal content) drawn from ChEMBL 37 (2.9M molecules). Full methodology and the 111 categorized failures are in [`tests/experiment/`](tests/experiment/) — the original experiment is reproducible via the included Kaggle notebook, and the V4.8 verification via `tests/experiment/randomized_replay.py`.
+The benchmark uses a stratified sample across 24 strata (molecular weight × stereochemistry × charge × metal content) drawn from ChEMBL 37 (2.9M molecules). Full methodology, the Kaggle notebook source, and the per-record result files are in [`tests/experiment/`](tests/experiment/) — the experiment is reproducible end-to-end via `tests/experiment/chembl-script.ipynb` and `tests/experiment/kaggle_notebook_cells.py`.
 
-The 111 failures the original run surfaced break down as:
+### How we got here
+
+The 111 failures the original V4.7 run surfaced broke down as:
 
 - 33 E/Z double-bond stereo losses, predominantly C=N in heterocycles (0.33%)
 - 26 decode failures on complex polycyclic systems with bridge bonds and charged heteroatoms (0.26%)
@@ -260,14 +263,27 @@ The 111 failures the original run surfaced break down as:
 - 10 other fidelity mismatches (0.10%)
 - 6 skeleton changes, including one triple-to-double bond corruption (0.06%)
 
-**All 111 are resolved in V4.8.** 110 were engine bugs, fixed across the RDKit bridge, grammar, canonicalizer, state machine, and parser. The 111th (CHEMBL3408302) is a data defect: its analysis-CSV row holds a truncated input SMILES that RDKit itself rejects, while the authoritative record from the original experiment round-trips perfectly. Failure-class replay under V4.8: decode 25/26 · hydride 12/12 · triple-bond 1/1 · skeleton 5/5 · E/Z 33/33 · tetrahedral 24/24 · other 10/10. Combined with a 250/250 regression sample of the originally-passing set, chemical-identity round-trip extrapolates to 10,000/10,000 on the full corpus — the entire round-trip gap to RDKit is closed. The residual strict-form difference in the replay (1 of 1,500, CHEMBL1097439) is InChIKey-identical: RDKit writes a different but equally canonical spelling of the same molecule, not a chemical change.
+**All 111 are resolved in V4.8.** 110 were engine bugs, fixed across the RDKit bridge, grammar, canonicalizer, state machine, and parser. The 111th (CHEMBL3408302) is a data defect: its analysis-CSV row holds a truncated input SMILES that RDKit itself rejects, while the authoritative record from the original experiment round-trips perfectly. Failure-class replay under V4.8: decode 25/26 · hydride 12/12 · triple-bond 1/1 · skeleton 5/5 · E/Z 33/33 · tetrahedral 24/24 · other 10/10.
 
-Unit-test coverage: 234 passing tests (0 skipped, 0 failed), with mutation coverage measured at 100% on the canonicalizer and 60% on the graft copolymer expander.
+### The 4 residual cases (V4.8 Kaggle run)
+
+Re-running the full 10,000-molecule population under V4.8 surfaced 4 new edge cases that the 1,500-molecule randomized replay had not drawn. They cluster in a single scaffold family — **endoperoxide cages** (1,2,4-trioxane / 1,2,4,5-tetraoxane, the artemisinin family):
+
+| Record | Atom count | Failure | InChIKey match? |
+|---|---|---|---|
+| CHEMBL1097439 | 21 | isomeric SMILES spelling | **Yes — identical** (RDKit writes a different but equally canonical spelling of the same molecule; not a chemical change) |
+| CHEMBL5935720 | 28 | tetrahedral stereo drop on `[C@H]` alkyl chain | No — stereo layer diff |
+| CHEMBL590353 | 28 | tetrahedral stereo drop on `[C@@]` cage junction | No — stereo layer diff |
+| CHEMBL5417822 | 31 | tetrahedral stereo drop on `[C@@H]` cage junction | No — stereo layer diff |
+
+So of the 4 strict-SMILES mismatches: **1 is purely a spelling variant** (chemical identity preserved), and **3 are real stereo drops** on quaternary or near-quaternary stereocenters embedded in fused endoperoxide cages. These are tracked as the open V4.9 work item — see *Known Limitations* below.
+
+Unit-test coverage: **262 passing tests** (0 skipped, 0 failed), with mutation coverage measured at 100% on the canonicalizer and 60% on the graft copolymer expander.
 
 ```bash
-python -m pytest tests/                        # 234 passed, 0 failed
-python tests/experiment/randomized_replay.py   # randomized 10K-population replay
+python -m pytest tests/                        # 262 passed, 0 failed
 python benchmark.py                            # 10/10 drug round-trip
+python tests/experiment/randomized_replay.py   # randomized 10K-population replay
 ```
 
 ---
@@ -383,16 +399,17 @@ script/
 │   ├── materials_polymers_states.md
 │   └── reactions_salts_radicals.md
 ├── tests/
-│   ├── test_parser.py / test_grammargaps.py / test_lattice_v4.py  # 234 unit tests
+│   ├── test_parser.py / test_grammargaps.py / test_lattice_v4.py  # 262 unit tests
 │   ├── test_stereo_correctness.py / test_periodic.py / test_bridge_bonds.py
+│   ├── test_peptide_linkage.py / test_fixes_v48.py               # V4.8 regression suite
 │   ├── mutation_test_canon.py / mutation_test_graft.py           # Mutation testing (100% / 60% coverage)
 │   ├── test_advanced_features.py / test_auto_detection.py
-│   └── experiment/                       # Large-scale ChEMBL benchmark
+│   └── experiment/                       # Large-scale ChEMBL benchmark (Kaggle)
 │       ├── chembl-script.ipynb           # Kaggle notebook with real run outputs
-│       ├── kaggle_notebook_cells.py      # Source cells
-│       ├── script_failures.csv           # All 111 categorized failures (resolved in V4.8)
+│       ├── kaggle_notebook_cells.py      # Source cells (reproducible end-to-end)
+│       ├── script_failures.csv           # Original 111 categorized failures (all resolved in V4.8)
 │       ├── randomized_replay.py          # Randomized 10K-population round-trip replay
-│       └── results/                      # 10K molecule JSONL results (SCRIPT + RDKit baseline)
+│       └── results/                      # V4.8 Kaggle run: 10K JSONL (SCRIPT + RDKit baseline) + summary.json
 ├── GRAMMAR.md                  # Human-readable grammar reference
 ├── examples/
 │   ├── basic_usage.py
@@ -471,7 +488,7 @@ To prove that topological back-counting scales to real complexity:
 
 ## Known Limitations
 
-V4.8 closed out the entire failure set surfaced by the 10,000-molecule ChEMBL benchmark. The four classes documented in earlier releases as open bugs are fixed:
+V4.8 closed out the entire 111-failure set surfaced by the original 10,000-molecule ChEMBL benchmark. Re-running the full population under V4.8 on Kaggle against RDKit 2026.09.3 confirmed 9,996/10,000 exact round-trip and 9,997/10,000 InChIKey-identical. The four classes documented in earlier releases as open bugs are fixed:
 
 - **E/Z stereo on C=N bonds** (33 cases / 0.33%) — FIXED. Aromatic bond direction markers now survive encoding via dedicated `/:` and `\:` tokens (slash-first, so the ring-closure anubandha `:` can never lose the lexer's longest-match race); ring-closure emission keeps the direction; decoding perceives E/Z from the directions instead of wiping them.
 - **Tetrahedral stereo inversion in rings** (24 cases / 0.24%) — FIXED. R/S is read directly from RDKit's CIP labels (including lone-pair centres such as sulfoxide S); allene detection is carbon-only and gated on true stereogenicity; coupled pseudoasymmetric centres are resolved by an exact per-component flip search; centres too symmetric for RDKit's CIP engine (e.g. CHEMBL5418409's 106-atom cage) are seeded from SCRIPT parity instead of a blind CCW tag.
@@ -480,13 +497,22 @@ V4.8 closed out the entire failure set surfaced by the 10,000-molecule ChEMBL be
 - **Bare-metal hydrides and skeleton changes** (18 cases / 0.18%) — FIXED in the state machine and encoder.
 - The remaining record (CHEMBL3408302, 0.01%) is a data defect, not an engine bug: the analysis CSV's input SMILES is truncated mid-molecule and is rejected by RDKit itself; the authoritative experiment record round-trips perfectly.
 
+### Open V4.9 work — endoperoxide-cage stereo (3 of 10,000 molecules)
+
+The V4.8 Kaggle full-population run surfaced 4 strict-SMILES mismatches that the 1,500-molecule randomized replay had not drawn. They cluster in a single scaffold family — **fused endoperoxide cages** (1,2,4-trioxane / 1,2,4,5-tetraoxane, the artemisinin / antimalarial scaffold):
+
+- **CHEMBL1097439** — *not a bug*. InChIKey is identical; RDKit emits a different but equally canonical spelling of the same molecule. Chemical identity is preserved.
+- **CHEMBL5935720, CHEMBL590353, CHEMBL5417822** — three real tetrahedral-stereo drops on `[C@H]` / `[C@@]` / `[C@@H]` centres embedded in fused endoperoxide cages. The InChIKey stereo layer differs in each case. The common pattern is a quaternary or near-quaternary carbon at the junction of two rings where one of the rings is a peroxide bridge — the CIP priority calculation currently mishandles the symmetric O–O branch and drops the parity tag.
+
+This is the only open chemistry-correctness item. It is tracked for V4.9 with a targeted fix to the peroxide-bridge CIP tiebreak.
+
 Grammar-level limitations (by design or scope):
 
 - **SMARTS-SCRIPT** — the query atom grammar covers `[#6]`, `[R]`, `[!N]`, `[v3]`, `[a]`, `[A]`. The full SMARTS feature set (`[$(...)],` recursive SMARTS, etc.) is out of scope for a representation standard; use RDKit SMARTS for that.
 - **Periodic structure reconstruction** — SCRIPT V3.6/V3.7 canonically encodes crystal and MOF connectivity via cross-cell bonds with lattice translation vectors (`Fe-@1,0,0Fe`) and unit cell parameters (`[[Rutile;4.593,4.593,2.959,90,90,90]]`), with Morgan-Weisfeiler-Lehman ranking extended to periodic graphs. Full symmetry-operation and space-group reconstruction (i.e. generating a complete CIF file from a SCRIPT string) is not implemented — SCRIPT is a notation language, not a crystallographic file format.
 - **Space group coverage** — 15 of 230 space groups are hand-coded; full coverage requires integration with `spglib` (planned).
 
-Resolved since the last major release: graft copolymer atomic expansion (now grammar-driven), polyatomic ion shorthand (now grammar-driven via `POLYATOMIC_FORMULA` terminal), allenic stereo, block copolymer connectivity, periodic topology (LQG-compliant canonical encoding of crystal nets, addressing an open problem identified in the SELFIES 2022 roadmap paper) — and in V4.8, the complete ChEMBL round-trip fix set: E/Z bond-direction tokens, CIP-direct tetrahedral encoding with parity-seeded Path-A tags, the parser/validator recursion fix, and hexacoordinate/borate decode rules.
+Resolved since the last major release: graft copolymer atomic expansion (now grammar-driven), polyatomic ion shorthand (now grammar-driven via `POLYATOMIC_FORMULA` terminal), allenic stereo, block copolymer connectivity, periodic topology (LQG-compliant canonical encoding of crystal nets, addressing an open problem identified in the SELFIES 2022 roadmap paper) — and in V4.8, the complete ChEMBL round-trip fix set: E/Z bond-direction tokens, CIP-direct tetrahedral encoding with parity-seeded Path-A tags, the parser/validator recursion fix, hexacoordinate/borate decode rules, and the peptide-bond linkage fix (commit `093a85b`).
 
 
 ---
@@ -495,7 +521,9 @@ Resolved since the last major release: graft copolymer atomic expansion (now gra
 
 The notation specification is SCRIPT V3. Codebase features tagged V4/V4.1-V4.8
 (Lattice beams and thickness classes, explicit spline control points, 3-centre-2-electron bridge bonds, graft copolymer expansion, E/Z bond-direction
-tokens, CIP-direct tetrahedral encoding with parity-seeded Path-A tags, and the parser/validator recursion fix) ship from release 4.0.0 onward; the `3.0.0` tag predates them. Feature tags in source comments (V3.x, V4.x) record when a construct entered the grammar, not separate installable products.
+tokens, CIP-direct tetrahedral encoding with parity-seeded Path-A tags, the parser/validator recursion fix, and the peptide-bond linkage fix) ship from release 4.0.0 onward; the `3.0.0` tag predates them. Feature tags in source comments (V3.x, V4.x) record when a construct entered the grammar, not separate installable products.
+
+V4.9 (open): peroxide-bridge CIP tiebreak for fused endoperoxide cages — see *Known Limitations*.
 
 ---
 
