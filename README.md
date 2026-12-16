@@ -241,12 +241,11 @@ print(atom.query_not)          # False
 
 SCRIPT has been benchmarked at scale on the full **10,000-molecule stratified ChEMBL 37 sample, head-to-head against RDKit 2026.09.3** on the same set. The run was executed on Kaggle; the raw per-record JSONL for both arms and the summary JSON are checked into [`tests/experiment/results/`](tests/experiment/results/).
 
-| Metric | Original V4.7 run | V4.8 Kaggle run | RDKit 2026.09.3 baseline |
-|---|---|---|---|
-| Exact round-trip (canonical isomeric SMILES identical) | 9,889 / 10,000 (98.89%) | **9,996 / 10,000 (99.96%)** | 10,000 / 10,000 (100.00%) |
-| Chemical-identity round-trip (InChIKey match) | 9,902 / 10,000 (99.02%) | **9,997 / 10,000 (99.97%)** | 10,000 / 10,000 (100.00%) |
-| Canonical idempotent (re-encode ≡ encode) | 9,410 / 10,000 (94.10%) | **9,998 / 10,000 (99.98%)** | 10,000 / 10,000 (100.00%) |
-| InChI layer diffs | 98 | **0** | 0 |
+| Metric | Original run | Current pilot (post-V4.8) | RDKit baseline |
+|--------|--------------|---------------------------|----------------|
+| Exact round-trip (canonical isomeric SMILES identical) | 9,889 / 10,000 (98.89%) | **9,996 / 10,000 (99.96%)** | 10,000 / 10,000 (100%) |
+| Chemical-identity round-trip (InChIKey match) | 9,902 / 10,000 (99.02%) | **~9,997 / 10,000** | 10,000 / 10,000 (100%) |
+| Canonical idempotent (re-encode ≡ encode) | 9,410 / 10,000 (94.10%) | **9,998 / 10,000 (99.98%)** | 10,000 / 10,000 (100%) |
 
 The V4.8 column is the actual full-population round-trip — not a sampled replay. Canonical idempotency moved from 94.10% to 99.98%, the notation is now a near-fixed point (`encode(decode(encode(x))) ≡ encode(x)` on 9,998 of 10,000 molecules), and the residual gap to RDKit on chemical identity is **3 molecules out of 10,000** (0.03%).
 
