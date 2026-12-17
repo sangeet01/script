@@ -29,10 +29,29 @@ MATERIAL_HINTS: dict[str, dict[str, Any]] = {
 
 
 def material_hints(script_material: str) -> dict[str, Any]:
-    """Extract rendering/voxel hints from a SCRIPT material string."""
-    for token, hints in MATERIAL_HINTS.items():
+    """Extract rendering/voxel hints from a SCRIPT material string.
+
+    Matching is specificity-ordered, never dict-ordered: an exact match
+    wins; otherwise the longest (most specific) token that occurs anywhere
+    in the material string wins. This keeps e.g. 'Ti(O)2' beating the bare
+    metal 'Ti' for the string '[[Rutile]] Ti(O)2', regardless of how the
+    hint table is ordered.
+    """
+    # Exact match first
+    if script_material in MATERIAL_HINTS:
+        return MATERIAL_HINTS[script_material].copy()
+
+    # Otherwise: the longest matching token (most specific) wins
+    best_token = None
+    for token in MATERIAL_HINTS:
+        if token.startswith('_'):
+            continue
         if token in script_material:
-            return hints
+            if best_token is None or len(token) > len(best_token):
+                best_token = token
+    if best_token is not None:
+        return MATERIAL_HINTS[best_token].copy()
+
     return MATERIAL_HINTS['_default'].copy()
 
 

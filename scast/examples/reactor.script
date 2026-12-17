@@ -21,7 +21,8 @@ tpms_gyroid gyroid_scaffold unit_size=6 wall_thickness=0.8 bbox=[[-55,-55,-115],
 cylinder inlet r=10 h=50 center=[0,0,130]
 cylinder outlet r=10 h=50 center=[0,0,-130]
 
-# Clip gyroid to vessel, then subtract ports, then union scaffold+shell
+# Clip gyroid to vessel, drill the vessel ports, then union both operation
+# results so neither the clip nor the port cuts are discarded.
 intersect gyroid_scaffold vessel
 subtract vessel inlet outlet
-union vessel gyroid_scaffold
+union op_2_subtract op_1_intersect

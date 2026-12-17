@@ -16,6 +16,7 @@ lattice_body_centre tube_bundle cell_size=8 beam_r=1 extent=[40,180,40]
 cylinder port_inlet r=8 h=60 center=[0,50,100]
 cylinder port_outlet r=8 h=60 center=[0,-50,-100]
 
-# Operations -- subtract ports from shell, then union with tube bundle
+# Operations -- subtract ports from shell, then union with tube bundle.
+# Reference the cut shell so the final union does not re-fill the port holes.
 subtract shell port_inlet port_outlet
-union shell tube_bundle
+union op_1_subtract tube_bundle

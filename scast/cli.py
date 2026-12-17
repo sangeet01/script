@@ -4,7 +4,7 @@ Usage:
     python -m scast build    <file.script> [--preview [out.png]]
     python -m scast view     <file.script>          (live, needs native runtime)
     python -m scast export   <file.script> --stl out.stl   (live)
-    python -m scast validate <file.script>
+    python -m scast validate <file.script>   (parse + material + build + API check)
 """
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     from .parser import parse_script_file
     from .builder import PartBuilder
     from .materials import validate_script_material, material_hints
-    from .viewer import preview_offline
+    from .viewer import preview_offline, preview_solid_offline
 
     # --- validate ---
     if args.cmd == 'validate':
@@ -66,11 +66,37 @@ def main(argv: list[str] | None = None) -> int:
         print(f'  Part:       {spec.name}')
         print(f'  Material:   {spec.material}')
         print(f'  SCRIPT:     {"OK" if ok else "FAIL"} -- {msg}')
+        if not ok:
+            return 1
+
+        # Dry-run build: geometry errors + the API trace
+        part = PartBuilder(dry_run=True).build(spec)
         print(f'  Primitives: {len(spec.geometry)}')
         for g in spec.geometry:
             print(f'    - {g.type:22s} {g.id}')
         print(f'  Operations: {len(spec.operations)}')
-        return 0 if ok else 1
+        print(f'  API calls:  {len(part.api_trace)}')
+        if part.errors:
+            print(f'  ERRORS ({len(part.errors)}):')
+            for err in part.errors[:5]:
+                print(f'    - {err[:200]}')
+            return 1
+
+        # Check the trace against the installed pycogk API (if importable)
+        from .validate import (pycogk_available,
+                               validate_trace_against_installed_pycogk)
+        if not pycogk_available():
+            print('  pycogk:     not installed -- skipped the API trace check '
+                  '(pip install pycogk to enable)')
+            return 0
+        errs = validate_trace_against_installed_pycogk(part)
+        if errs:
+            print(f'  pycogk:     {len(errs)} API mismatches')
+            for e in errs[:5]:
+                print(f'    - {e[:200]}')
+            return 1
+        print('  pycogk:     every traced call matches the installed API')
+        return 0
 
     # --- build ---
     if args.cmd == 'build':
@@ -107,9 +133,16 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.preview is not None or '--preview' in sys.argv:
             out = args.preview or Path(args.file).with_suffix('.png')
-            fig = preview_offline(part, path=str(out))
+            # Prefer the boolean-solid preview (operations actually
+            # applied); fall back to per-primitive slices when the part
+            # has lattice primitives or scikit-image is missing.
+            fig = preview_solid_offline(part, path=str(out))
+            mode = 'final solid, operations applied'
+            if fig is None:
+                fig = preview_offline(part, path=str(out))
+                mode = 'per-primitive slices'
             if fig is not None:
-                print(f'\n  Preview:    {out}')
+                print(f'\n  Preview:    {out} ({mode})')
             else:
                 print('\n  Preview:     nothing to render')
         return 0

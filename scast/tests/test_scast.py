@@ -244,3 +244,35 @@ def test_example_files_parse_and_build(fname):
     part = builder.build(spec)
     assert not part.errors, f'{fname} errors: {part.errors}'
     assert len(part.api_trace) >= 5
+
+
+def test_rocket_chamber_wall_profile():
+    """Check that the profiled bore preserves the throat and chamber wall."""
+    import numpy as np
+    from scast.viewer import evaluate_final_field
+
+    spec = parse_script_file(EXAMPLES / 'rocket_chamber.script')
+    part = PartBuilder(dry_run=True).build(spec)
+    assert not part.errors, part.errors
+    evaluated = evaluate_final_field(part, grid=140)
+    assert evaluated is not None
+    field, (xs, ys, zs) = evaluated
+
+    def field_at(px, py, pz):
+        i = int(np.argmin(np.abs(xs - px)))
+        j = int(np.argmin(np.abs(ys - py)))
+        k = int(np.argmin(np.abs(zs - pz)))
+        return float(field[i, j, k])
+
+    profile = [(40.0, 40.0), (0.0, 40.0), (-15.0, 25.0),
+               (-30.0, 10.0), (-52.5, 17.5), (-70.0, 23.3)]
+    for z, outer_radius in profile:
+        assert field_at(outer_radius - 1.2, 0, z) < 0
+        assert field_at(outer_radius - 2.8, 0, z) < 0
+        assert field_at(outer_radius - 5.2, 0, z) > 0
+        assert field_at(outer_radius + 1.2, 0, z) > 0
+
+    assert field_at(8, 0, -30) < 0
+    assert field_at(4, 0, -30) > 0
+    assert field_at(0, 0, -30) > 0
+    assert field_at(0, 0, 75) > 0

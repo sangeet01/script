@@ -18,13 +18,21 @@ from .spec import PrimitiveSpec, OperationSpec, EngineeringSpec
 from .parser import parse_script_text, parse_script_file
 from .materials import material_hints, validate_script_material
 from .builder import PartBuilder, BuiltPart
-from .viewer import preview_offline, view_live
+from .viewer import (preview_offline, preview_solid_offline,
+                     evaluate_final_field, view_live)
+from .constrained_gen import ScastGrammar, validate_document, generate_part
+from .validate import (validate_trace_against_installed_pycogk,
+                       pycogk_available, PycogkNotInstalled)
 
 __all__ = [
     "PrimitiveSpec", "OperationSpec", "EngineeringSpec",
     "parse_script_text", "parse_script_file",
     "material_hints", "validate_script_material",
     "PartBuilder", "BuiltPart",
-    "preview_offline", "view_live",
+    "preview_offline", "preview_solid_offline", "evaluate_final_field",
+    "view_live",
+    "ScastGrammar", "validate_document", "generate_part",
+    "validate_trace_against_installed_pycogk",
+    "pycogk_available", "PycogkNotInstalled",
     "__version__",
 ]

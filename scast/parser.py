@@ -209,9 +209,9 @@ def parse_script_text(text: str, default_name: str = 'part') -> EngineeringSpec:
                 in_metadata = False
             elif key == 'metadata':
                 in_metadata = True
-            elif in_metadata:
-                metadata[key] = _parse_value(value)
             else:
+                # Unknown header keys are collected as metadata (free-form
+                # key: value lines are allowed anywhere a header is).
                 metadata[key] = _parse_value(value)
             continue
 

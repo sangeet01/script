@@ -1,0 +1,47 @@
+# grammar_scast.gbnf -- llama.cpp constrained-decoding grammar for scast
+# .script part files.
+#
+# This is the token-level twin of scast/constrained_gen.py. Feed this grammar
+# to llama.cpp (grammar_file / GbnfGrammar) and a model can only emit text
+# that is structurally a valid .script part file: headers first, at least one
+# primitive, then operations.
+#
+# Division of labor:
+#   - GBNF keeps generation INSIDE the line grammar (structure, primitive
+#     types, operation keywords, value shapes).
+#   - scast.constrained_gen.ScastGrammar is the authoritative value-level
+#     check afterwards (radii > 0, bbox min < max, r_inner < r_outer,
+#     beam_r < cell_size, reference existence, required material line).
+#     No regular grammar can express those; always run the validator on the
+#     decoded text before building.
+
+root ::= (blank | comment | header)* (blank | comment | metadata-block)* (blank | comment | primitive-line)+ (blank | comment | op-line)*
+
+blank ::= [ \t]* "\n"
+comment ::= [ \t]* "#" [^\n]* "\n"
+header ::= part-line | material-line
+part-line ::= "part:" ws name "\n"
+material-line ::= "material:" ws script-material "\n"
+metadata-block ::= "metadata:" "\n" (ws meta-line "\n")+
+meta-line ::= name ":" [^\n]*
+
+# Permissive on purpose: the SCRIPT molecule grammar is validated by the
+# SCRIPT parser (and script/constrained_decoder.py can constrain it); here
+# we only forbid '#' so trailing comments stay unambiguous.
+script-material ::= [^\n#]+
+
+primitive-line ::= prim-type ws name (ws key "=" value)+ "\n"
+prim-type ::= "cylinder" | "sphere" | "box" | "pipe" | "ring" | "cone" | "tpms_gyroid" | "tpms_schwarz" | "tpms_diamond" | "tpms_lidinoid" | "lattice_body_centre" | "lattice_octahedron"
+key ::= [a-z_] [a-z0-9_]*
+
+value ::= number | list | quoted | "true" | "false" | name
+number ::= "-"? [0-9]+ ("." [0-9]+)?
+list ::= "[" (list-item (ws* "," ws* list-item)*)? "]"
+list-item ::= number | list | quoted
+quoted ::= "\"" [^"\n]* "\""
+
+op-line ::= op-keyword (ws name)+ "\n"
+op-keyword ::= "union" | "subtract" | "intersect"
+
+ws ::= [ \t]+
+name ::= [a-zA-Z_] [a-zA-Z0-9_-]*

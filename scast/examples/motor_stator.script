@@ -27,5 +27,5 @@ subtract yoke_outer rotor_bore
 # Clip the cooling lattice to the yoke volume
 intersect cooling_lattice yoke_outer
 
-# Merge cooling lattice into the yoke
-union yoke_outer cooling_lattice
+# Merge the bored yoke with the clipped cooling lattice.
+union op_1_subtract op_2_intersect
