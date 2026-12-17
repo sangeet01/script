@@ -1,0 +1,29 @@
+# Rocket engine combustion chamber with converging-diverging nozzle
+# Material: austenitic Fe-Ni alloy (= Inconel family) -- handles 3000C+
+# chamber temperatures.
+part: rocket_combustion_chamber
+material: [[fcc]] Fe<~0.7>Ni<~0.3>
+
+metadata:
+  intent: combustion chamber + converging-diverging nozzle
+  operating_temp_C: 3000+
+  operating_pressure_bar: 250
+  notes: Austenitic Fe-Ni alloy (Inconel-like). Nozzle is two back-to-back cones (converge from chamber r=40 to throat r=10, then diverge to exit r=25). Bore subtraction hollows the interior.
+
+# Main cylindrical chamber
+cylinder chamber r=40 h=80 center=[0,0,40]
+
+# Converging section: chamber radius (40) down to throat radius (10)
+cone nozzle_converge r_start=40 r_end=10 h=30 center=[0,0,0]
+
+# Diverging section: throat (10) back out to exit (25)
+cone nozzle_diverge r_start=10 r_end=25 h=45 center=[0,0,-37.5]
+
+# Bore through the whole assembly to hollow the interior
+cylinder chamber_bore r=36 h=200 center=[0,0,0]
+
+# Merge chamber + both nozzle sections
+union chamber nozzle_converge nozzle_diverge
+
+# Hollow out the interior
+subtract op_1_union chamber_bore

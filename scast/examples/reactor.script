@@ -1,0 +1,27 @@
+# Packed-bed catalytic reactor with TPMS gyroid scaffold
+# Material: bcc iron (ferrite) for the pressure vessel.
+# Catalyst (in metadata): Pd/Al2O3, modelled as a SCRIPT salt.
+part: packed_bed_reactor
+material: [[bcc]] Fe
+
+metadata:
+  intent: heterogeneous catalysis with maximized surface area
+  catalyst_script: "[Pd+2].[O-]C(=O)[O-].[Al+3]"
+  operating_temp_C: 150-350
+  operating_pressure_bar: 30
+  notes: Gyroid TPMS gives ~3x the surface area of random packing at lower pressure drop
+
+# Vessel: cylindrical pressure vessel
+cylinder vessel r=60 h=240
+
+# TPMS gyroid scaffold -- clipped to vessel interior by intersect
+tpms_gyroid gyroid_scaffold unit_size=6 wall_thickness=0.8 bbox=[[-55,-55,-115],[55,55,115]]
+
+# Inlet/outlet ports (subtracted from vessel to make fluid passages)
+cylinder inlet r=10 h=50 center=[0,0,130]
+cylinder outlet r=10 h=50 center=[0,0,-130]
+
+# Clip gyroid to vessel, then subtract ports, then union scaffold+shell
+intersect gyroid_scaffold vessel
+subtract vessel inlet outlet
+union vessel gyroid_scaffold

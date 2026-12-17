@@ -1,0 +1,21 @@
+# Counterflow shell-and-tube heat exchanger
+# Material: TiO2 in rutile phase -- a hard ceramic compatible with
+# hot/cold fluid loops, corrosion-resistant.
+part: counterflow_heat_exchanger
+material: [[Rutile]] Ti(O)2
+
+metadata:
+  intent: counterflow heat exchanger
+  operating_temp_C: 50-400
+  operating_pressure_bar: 8
+  notes: Body-centred cubic lattice maximizes surface area for heat exchange
+
+# Geometry -- one primitive per line, format: <type> <id> <key>=<value> ...
+cylinder shell r=50 h=200
+lattice_body_centre tube_bundle cell_size=8 beam_r=1 extent=[40,180,40]
+cylinder port_inlet r=8 h=60 center=[0,50,100]
+cylinder port_outlet r=8 h=60 center=[0,-50,-100]
+
+# Operations -- subtract ports from shell, then union with tube bundle
+subtract shell port_inlet port_outlet
+union shell tube_bundle

@@ -1,0 +1,31 @@
+# Electric motor stator with octahedron-lattice cooling slots
+# Material: bcc iron = ferrite -- standard stator lamination material.
+# Laminations reduce eddy currents; the lattice slots double as
+# cooling-air passages through the yoke.
+part: motor_stator
+material: [[bcc]] Fe
+
+metadata:
+  intent: stator core for an electric motor
+  rated_power_kW: 75
+  rated_speed_rpm: 3600
+  cooling: air-forced through octahedron lattice slots
+  notes: bcc Fe = ferrite (low-carbon steel) -- standard lamination material
+
+# Outer ring (the stator yoke)
+ring yoke_outer ring_r=80 tube_r=20
+
+# Central bore subtraction (the rotor cavity)
+cylinder rotor_bore r=40 h=60
+
+# Octahedron lattice embedded in the yoke for cooling
+lattice_octahedron cooling_lattice cell_size=6 beam_r=0.8 extent=[80,60,80]
+
+# Cut the rotor bore out of the yoke
+subtract yoke_outer rotor_bore
+
+# Clip the cooling lattice to the yoke volume
+intersect cooling_lattice yoke_outer
+
+# Merge cooling lattice into the yoke
+union yoke_outer cooling_lattice
